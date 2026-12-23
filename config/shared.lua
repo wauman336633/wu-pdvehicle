@@ -1,0 +1,198 @@
+Config = Config or {}
+
+-- ============================================================================
+-- 1. 基本・デバッグ・言語設定
+-- ============================================================================
+Config.Debug = false
+Config.Locale = GetConvar('qb_locale', 'ja')
+
+-- ============================================================================
+-- 2. マルチ環境 Bridge 自動検出・ストレージ設定
+-- ============================================================================
+-- 'auto' | 'qb' | 'qbx' | 'esx' | 'standalone'
+Config.Framework = 'auto'
+-- 'auto' | 'ox' | 'qb' | 'native'
+Config.UI = 'auto'
+-- 'auto' | 'mysql' | 'kvp'
+-- 'auto' は oxmysql 起動中なら自動で MySQL (wu_pdvehicles自動作成)、未導入時は KVP を使用します
+Config.Storage = 'auto'
+
+-- ============================================================================
+-- 3. コマンド・権限・使用条件
+-- ============================================================================
+-- PD車両カスタマイズパネルを開くコマンド名
+Config.Command = 'pdcar'
+
+-- 利用可能なジョブと最低グレード（例: { police = 0, bcso = 0 }）
+Config.AllowedJobs = {
+    police = 0,
+}
+
+-- 出勤中（OnDuty）のみ許可するか（false = オフデューティでも利用可能）
+Config.RequireDuty = false
+
+-- 自分自身が所有する車両のみ許可するか（true 推奨 / Standalone環境では自動バイパス）
+Config.RequireOwned = true
+
+-- Standalone環境（フレームワーク未導入）で全プレイヤーに許可するか
+Config.StandaloneAllowAll = true
+
+-- 特定ゾーン（警察署ガレージ等）でのみ設定変更を許可するか
+Config.RequireZones = false
+Config.Zones = {
+    -- 例: { label = 'Mission Row PD', coords = vector3(441.2, -981.9, 30.7), radius = 35.0 },
+}
+
+-- PD化を禁止する車両クラス（GTA V VehicleClass）
+-- 13:自転車, 14:ボート, 15:ヘリ, 16:飛行機, 18:既存緊急車両, 21:列車
+Config.DisallowedClasses = {
+    [13] = true,
+    [14] = true,
+    [15] = true,
+    [16] = true,
+    [18] = true,
+    [21] = true,
+}
+
+-- ============================================================================
+-- 4. パトランプ＆サイレン操作キー（RegisterKeyMapping 初期値）
+-- プレイヤーは GTA V 設定 > キー割り当て > FiveM から自由に再割り当て可能です
+-- ============================================================================
+Config.Keybinds = {
+    CycleEmergency = 'Q', -- パトランプ＆サイレン切替（両方ON -> 光のみ -> 両方OFF）
+    CycleTone      = 'R', -- サイレントーン切替 (Wail / Yelp / Priority)
+}
+
+-- パトランプ・サイレンの操作権限
+Config.SirenControl = {
+    RequireJob    = true,  -- AllowedJobs の警察官のみ操作可能（同僚が運転しても操作可）
+    RequireDuty   = false, -- true の場合 OnDuty 時のみ操作可能
+    RequireDriver = true,  -- 運転席のみ操作可能
+    PauseOnExit   = true,  -- true: 運転席から降りると光・音を自動停止し、再乗車で直前の状態へ復帰
+}
+
+-- 3D サイレン音声トーン定義（バニラGTA V音声 / カスタム.awcパックにも差し替え可能）
+Config.Sirens = {
+    { id = 1, labelKey = 'siren_wail',     audioName = 'VEHICLES_HORNS_SIREN_1',        audioRef = 0 },
+    { id = 2, labelKey = 'siren_yelp',     audioName = 'VEHICLES_HORNS_SIREN_2',        audioRef = 0 },
+    { id = 3, labelKey = 'siren_priority', audioName = 'VEHICLES_HORNS_POLICE_WARNING', audioRef = 0 },
+}
+
+-- ============================================================================
+-- 5. 車体ペイントプリセット（PD化解除時は自動で元の塗装へ復元します）
+-- ============================================================================
+Config.PaintPresets = {
+    {
+        id = 'original',
+        labelKey = 'paint_original',
+        descKey = 'paint_original_desc',
+    },
+    {
+        id = 'panda',
+        labelKey = 'paint_panda',
+        descKey = 'paint_panda_desc',
+        primary = 0,       -- Metallic Black
+        secondary = 111,   -- Ice White
+        pearlescent = 0,
+    },
+    {
+        id = 'matte_black',
+        labelKey = 'paint_matte_black',
+        descKey = 'paint_matte_black_desc',
+        primary = 12,      -- Matte Black
+        secondary = 12,    -- Matte Black
+        pearlescent = 0,
+    },
+}
+
+-- ============================================================================
+-- 6. 屋根上パトランプ設定（屋根上専用・0エンティティ超軽量描画 or カスタムプロップ）
+-- ============================================================================
+Config.Lightbar = {
+    -- 'lightweight' : エンティティ生成ゼロの超軽量3D薄型LEDバー描画（デフォルト・全環境対応）
+    -- 'prop'        : 下記 PropModel を屋根にアタッチ（カスタム .ydr パトランプパック導入時向け）
+    Mode = 'lightweight',
+    PropModel = nil, -- 例: 'fbiold' または 'prop_warninglight_01'
+
+    -- 薄型LEDバーの標準寸法（メートル）
+    Width = 1.06,
+    Depth = 0.24,
+    Height = 0.085,
+    RoofMarginZ = 0.02,
+
+    -- 滑らかな発光サイクル・光源設定
+    CycleDurationMs = 900, -- 赤↔青が滑らかに1往復する周期(ms)（大きいほどゆったり）
+    LightRange = 14.0,     -- 周囲を照らす光の到達距離(m)
+    LightIntensity = 3.2,  -- 光の最大強さ
+
+    -- 位置微調整の許容範囲（メートル）
+    OffsetLimits = {
+        x = { min = -0.35, max = 0.35 },
+        y = { min = -1.20, max = 1.20 },
+        z = { min = -0.45, max = 0.45 },
+    },
+}
+
+-- ============================================================================
+-- 7. 3D「POLICE」デカール設定（透過PNG 差替対応 / オプション .ydr スロット対応）
+-- ============================================================================
+Config.Decals = {
+    DefaultColor = 'white', -- 'white' | 'black'
+    Textures = {
+        white = 'assets/police_white.png',
+        black = 'assets/police_black.png',
+    },
+    -- 任意のカスタム .ydr デカールプロップを使いたい場合のみモデル名を指定（通常は nil）
+    OptionalPropModel = nil,
+
+    -- 標準サイズ（幅 x 高さ メートル）
+    SideWidth  = 0.88,
+    SideHeight = 0.22,
+    HoodWidth  = 0.78,
+    HoodHeight = 0.195,
+    RearWidth  = 0.62,
+    RearHeight = 0.155,
+
+    -- 既定の部位ON/OFF
+    Defaults = {
+        ld = true,  -- 左ドア
+        rd = true,  -- 右ドア
+        hd = false, -- ボンネット
+        rr = true,  -- リア
+        scale = 1.0,
+    },
+
+    -- スライダー調整範囲
+    Limits = {
+        scale   = { min = 0.50, max = 1.60 },
+        sideZ   = { min = -0.45, max = 0.45 },
+        sideY   = { min = -0.80, max = 0.80 },
+        sideOut = { min = -0.25, max = 0.25 },
+        hoodZ   = { min = -0.40, max = 0.40 },
+        hoodY   = { min = -0.70, max = 0.70 },
+        rearZ   = { min = -0.40, max = 0.40 },
+        rearOut = { min = -0.30, max = 0.30 },
+    },
+}
+
+-- ============================================================================
+-- 8. 軽量化・パフォーマンス設定
+-- ============================================================================
+Config.Performance = {
+    ScanIntervalMs    = 1000, -- 周囲のPD車両を検出するスキャン間隔（ms）
+    MaxRenderDistance = 75.0, -- パトランプと点滅ライトを描画する最大距離（m）
+    MaxDecalDistance  = 45.0, -- POLICEデカールを描画する最大距離（m）
+    MaxSirenDistance  = 110.0,-- 3Dサイレン音を再生する最大距離（m）
+    EnableWorldLights = true, -- 路面・壁への赤青反射光（DrawLightWithRange）を有効化
+}
+
+-- ============================================================================
+-- 9. Zero-Build NUI テーマ設定
+-- ============================================================================
+Config.UITheme = {
+    primaryColor = '#2563eb',
+    accentColor = '#ef4444',
+    backgroundOpacity = '0.88',
+    borderRadius = '12px',
+    position = 'right',
+}

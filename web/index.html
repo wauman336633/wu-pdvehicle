@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>wu-pdvehicle</title>
+    <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+    <div id="app" class="panel-wrap hidden" role="dialog" aria-modal="true">
+        <aside class="panel">
+            <!-- Header -->
+            <header class="panel-header">
+                <div class="header-title-group">
+                    <div class="police-bar-indicator">
+                        <span class="led-red"></span>
+                        <span class="led-blue"></span>
+                    </div>
+                    <div>
+                        <h1 data-i18n="ui_title">PD車両カスタマイズ</h1>
+                        <p class="subtitle" data-i18n="ui_subtitle">所有一般車両パトカー化システム</p>
+                    </div>
+                </div>
+                <button id="btn-close-x" class="icon-btn" title="Close" aria-label="Close">&times;</button>
+            </header>
+
+            <!-- Vehicle Summary Strip -->
+            <div class="veh-strip">
+                <div class="veh-meta">
+                    <span class="meta-label" data-i18n="ui_model_label">車種</span>
+                    <strong id="veh-model">-</strong>
+                </div>
+                <div class="veh-meta">
+                    <span class="meta-label" data-i18n="ui_plate_label">ナンバー</span>
+                    <code id="veh-plate">--------</code>
+                </div>
+                <span id="status-badge" class="badge badge-inactive" data-i18n="ui_badge_inactive">通常車両</span>
+            </div>
+
+            <!-- Scrollable Controls -->
+            <div class="panel-body">
+                <!-- 1. Paint Preset -->
+                <section class="section">
+                    <div class="section-title" data-i18n="ui_section_paint">車体ペイント</div>
+                    <div id="paint-list" class="paint-grid"></div>
+                    <p class="micro-note" data-i18n="ui_plate_unchanged">※ ナンバープレートは変更されません</p>
+                </section>
+
+                <!-- 2. Roof Lightbar Position -->
+                <section class="section">
+                    <div class="section-head">
+                        <span class="section-title" data-i18n="ui_section_lightbar">屋根上パトランプ位置調整</span>
+                        <button id="btn-test-lights" class="chip-btn" data-i18n="ui_btn_test_lights">点灯テスト</button>
+                    </div>
+                    <div class="slider-group">
+                        <label class="slider-row">
+                            <span data-i18n="ui_axis_x">左右 (X)</span>
+                            <input id="sl-lb-x" type="range" step="0.01" />
+                            <output id="val-lb-x">0.00</output>
+                        </label>
+                        <label class="slider-row">
+                            <span data-i18n="ui_axis_y">前後 (Y)</span>
+                            <input id="sl-lb-y" type="range" step="0.01" />
+                            <output id="val-lb-y">0.00</output>
+                        </label>
+                        <label class="slider-row">
+                            <span data-i18n="ui_axis_z">高さ (Z)</span>
+                            <input id="sl-lb-z" type="range" step="0.01" />
+                            <output id="val-lb-z">0.00</output>
+                        </label>
+                    </div>
+                </section>
+
+                <!-- 3. 3D POLICE Decals -->
+                <section class="section">
+                    <div class="section-head">
+                        <span class="section-title" data-i18n="ui_section_decals">「POLICE」3Dデカール</span>
+                        <div class="segmented" role="group">
+                            <button type="button" class="seg-btn active" data-decal-color="white" data-i18n="ui_color_white">ホワイト</button>
+                            <button type="button" class="seg-btn" data-decal-color="black" data-i18n="ui_color_black">ブラック</button>
+                        </div>
+                    </div>
+
+                    <div class="toggle-grid">
+                        <label class="toggle-card">
+                            <input id="chk-dc-ld" type="checkbox" />
+                            <span data-i18n="ui_decal_left_door">左ドア</span>
+                        </label>
+                        <label class="toggle-card">
+                            <input id="chk-dc-rd" type="checkbox" />
+                            <span data-i18n="ui_decal_right_door">右ドア</span>
+                        </label>
+                        <label class="toggle-card">
+                            <input id="chk-dc-hd" type="checkbox" />
+                            <span data-i18n="ui_decal_hood">ボンネット</span>
+                        </label>
+                        <label class="toggle-card">
+                            <input id="chk-dc-rr" type="checkbox" />
+                            <span data-i18n="ui_decal_rear">リア</span>
+                        </label>
+                    </div>
+
+                    <div class="slider-group">
+                        <label class="slider-row">
+                            <span data-i18n="ui_decal_scale">文字サイズ</span>
+                            <input id="sl-dc-scale" type="range" step="0.02" />
+                            <output id="val-dc-scale">1.00</output>
+                        </label>
+                    </div>
+
+                    <!-- Collapsible Fine Offsets (keeps UI compact & fast) -->
+                    <details class="fine-tune">
+                        <summary data-i18n="ui_side_adjust">側面（左右ドア）微調整</summary>
+                        <div class="slider-group">
+                            <label class="slider-row">
+                                <span data-i18n="ui_offset_height">上下</span>
+                                <input id="sl-dc-sideZ" type="range" step="0.01" />
+                                <output id="val-dc-sideZ">0.00</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_offset_fb">前後</span>
+                                <input id="sl-dc-sideY" type="range" step="0.01" />
+                                <output id="val-dc-sideY">0.00</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_offset_out">車体からの距離</span>
+                                <input id="sl-dc-sideOut" type="range" step="0.005" />
+                                <output id="val-dc-sideOut">0.00</output>
+                            </label>
+                        </div>
+                    </details>
+
+                    <details class="fine-tune">
+                        <summary data-i18n="ui_hood_adjust">ボンネット微調整</summary>
+                        <div class="slider-group">
+                            <label class="slider-row">
+                                <span data-i18n="ui_offset_height">上下</span>
+                                <input id="sl-dc-hoodZ" type="range" step="0.01" />
+                                <output id="val-dc-hoodZ">0.00</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_offset_fb">前後</span>
+                                <input id="sl-dc-hoodY" type="range" step="0.01" />
+                                <output id="val-dc-hoodY">0.00</output>
+                            </label>
+                        </div>
+                    </details>
+
+                    <details class="fine-tune">
+                        <summary data-i18n="ui_rear_adjust">リア微調整</summary>
+                        <div class="slider-group">
+                            <label class="slider-row">
+                                <span data-i18n="ui_offset_height">上下</span>
+                                <input id="sl-dc-rearZ" type="range" step="0.01" />
+                                <output id="val-dc-rearZ">0.00</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_offset_out">車体からの距離</span>
+                                <input id="sl-dc-rearOut" type="range" step="0.005" />
+                                <output id="val-dc-rearOut">0.00</output>
+                            </label>
+                        </div>
+                    </details>
+                </section>
+
+                <!-- Hints -->
+                <div class="hint-box">
+                    <div data-i18n="ui_hint_preview">スライダー変更はリアルタイムで車両に反映されます</div>
+                    <div class="hint-keys" data-i18n="ui_hint_keys">Q: 光＆音ON → 光のみ → OFF / R: トーン切替</div>
+                </div>
+            </div>
+
+            <!-- Footer Actions -->
+            <footer class="panel-footer">
+                <div class="footer-row">
+                    <button id="btn-reset" class="btn btn-ghost" data-i18n="ui_btn_reset_offsets">位置リセット</button>
+                    <button id="btn-disable" class="btn btn-danger hidden" data-i18n="ui_btn_disable">PD仕様を解除</button>
+                </div>
+                <div class="footer-row">
+                    <button id="btn-cancel" class="btn btn-secondary" data-i18n="ui_btn_close">閉じる</button>
+                    <button id="btn-save" class="btn btn-primary" data-i18n="ui_btn_save">保存して適用</button>
+                </div>
+            </footer>
+        </aside>
+    </div>
+    <script src="app.js"></script>
+</body>
+</html>

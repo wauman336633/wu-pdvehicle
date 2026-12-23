@@ -1,0 +1,626 @@
+-- ============================================================================
+-- wu-pdvehicle | Server Main (In-Memory Cache + Auto-Migrate SQL/KVP + StateBag)
+-- ============================================================================
+
+local pdCache = {}       -- [normPlate] = record
+local playerCooldown = {} -- [source] = timestamp (ms)
+local sqlReady = false
+local storageReady = false
+
+local KVP_INDEX_KEY = 'pd_plate_index'
+local KVP_ITEM_PREFIX = 'pd_veh:'
+
+-- ============================================================================
+-- ユーティリティ & サニタイズ
+-- ============================================================================
+
+local function clamp(val, minVal, maxVal, fallback)
+    local n = tonumber(val)
+    if not n or n ~= n then return fallback end
+    if n < minVal then return minVal end
+    if n > maxVal then return maxVal end
+    return math.floor(n * 1000 + 0.5) / 1000
+end
+
+local function normalizePlate(plate)
+    return Bridge.Framework.NormalizePlate(plate)
+end
+
+local function getStorageMode()
+    local mode = (Config and Config.Storage) or (Bridge.StorageName) or 'auto'
+    if (mode == 'auto' or mode == 'mysql' or mode == 'sql') and Bridge.Storage.IsSQLAvailable() then
+        return 'mysql'
+    end
+    return 'kvp'
+end
+
+local function isValidPaintPreset(id)
+    if type(id) ~= 'string' then return false end
+    for i = 1, #Config.PaintPresets do
+        if Config.PaintPresets[i].id == id then
+            return true
+        end
+    end
+    return false
+end
+
+local function sanitizeOrigPaint(raw)
+    if type(raw) ~= 'table' then return nil end
+    local out = {
+        p = math.floor(tonumber(raw.p) or 0),
+        s = math.floor(tonumber(raw.s) or 0),
+        pearl = math.floor(tonumber(raw.pearl) or 0),
+        wheel = math.floor(tonumber(raw.wheel) or 0),
+    }
+    if type(raw.cp) == 'table' and #raw.cp == 3 then
+        out.cp = {
+            math.floor(clamp(raw.cp[1], 0, 255, 0)),
+            math.floor(clamp(raw.cp[2], 0, 255, 0)),
+            math.floor(clamp(raw.cp[3], 0, 255, 0)),
+        }
+    end
+    if type(raw.cs) == 'table' and #raw.cs == 3 then
+        out.cs = {
+            math.floor(clamp(raw.cs[1], 0, 255, 0)),
+            math.floor(clamp(raw.cs[2], 0, 255, 0)),
+            math.floor(clamp(raw.cs[3], 0, 255, 0)),
+        }
+    end
+    return out
+end
+
+local function sanitizeConfig(raw, existing)
+    raw = type(raw) == 'table' and raw or {}
+    local lbRaw = type(raw.lb) == 'table' and raw.lb or {}
+    local dcRaw = type(raw.dc) == 'table' and raw.dc or {}
+
+    local lbLim = Config.Lightbar.OffsetLimits
+    local dcLim = Config.Decals.Limits
+    local dcDef = Config.Decals.Defaults
+
+    local paintId = isValidPaintPreset(raw.paint) and raw.paint or 'original'
+    local decalColor = (dcRaw.color == 'black') and 'black' or 'white'
+
+    -- 初回PD化時の元の塗装バックアップを保護（2回目以降の保存で上書きしない）
+    local origPaint = (existing and existing.origPaint) or sanitizeOrigPaint(raw.origPaint)
+
+    return {
+        enabled = true,
+        paint = paintId,
+        origPaint = origPaint,
+        lb = {
+            x = clamp(lbRaw.x, lbLim.x.min, lbLim.x.max, 0.0),
+            y = clamp(lbRaw.y, lbLim.y.min, lbLim.y.max, 0.0),
+            z = clamp(lbRaw.z, lbLim.z.min, lbLim.z.max, 0.0),
+        },
+        dc = {
+            color   = decalColor,
+            scale   = clamp(dcRaw.scale,   dcLim.scale.min,   dcLim.scale.max,   dcDef.scale or 1.0),
+            ld      = dcRaw.ld ~= nil and (dcRaw.ld == true) or (dcDef.ld == true),
+            rd      = dcRaw.rd ~= nil and (dcRaw.rd == true) or (dcDef.rd == true),
+            hd      = dcRaw.hd ~= nil and (dcRaw.hd == true) or (dcDef.hd == true),
+            rr      = dcRaw.rr ~= nil and (dcRaw.rr == true) or (dcDef.rr == true),
+            sideZ   = clamp(dcRaw.sideZ,   dcLim.sideZ.min,   dcLim.sideZ.max,   0.0),
+            sideY   = clamp(dcRaw.sideY,   dcLim.sideY.min,   dcLim.sideY.max,   0.0),
+            sideOut = clamp(dcRaw.sideOut, dcLim.sideOut.min, dcLim.sideOut.max, 0.0),
+            hoodZ   = clamp(dcRaw.hoodZ,   dcLim.hoodZ.min,   dcLim.hoodZ.max,   0.0),
+            hoodY   = clamp(dcRaw.hoodY,   dcLim.hoodY.min,   dcLim.hoodY.max,   0.0),
+            rearZ   = clamp(dcRaw.rearZ,   dcLim.rearZ.min,   dcLim.rearZ.max,   0.0),
+            rearOut = clamp(dcRaw.rearOut, dcLim.rearOut.min, dcLim.rearOut.max, 0.0),
+        },
+    }
+end
+
+---StateBagへ載せる最小ペイロード（通信サイズ最小化のため origPaint/owner は含めない）
+local function buildStatePayload(record)
+    if not record or not record.enabled then return nil end
+    return {
+        e = true,
+        paint = record.paint,
+        lb = record.lb,
+        dc = record.dc,
+    }
+end
+
+-- ============================================================================
+-- ストレージ層（起動時1回だけ全ロード、以降は O(1) メモリ参照）
+-- ============================================================================
+
+local function ensureSQLTable()
+    if sqlReady then return true end
+    if not Bridge.Storage.IsSQLAvailable() then return false end
+    if ServerConfig.AutoMigrateSQL == false then
+        sqlReady = true
+        return true
+    end
+
+    local ok = Bridge.Storage.EnsureTable([[
+        CREATE TABLE IF NOT EXISTS `wu_pdvehicles` (
+            `plate` VARCHAR(16) NOT NULL,
+            `owner` VARCHAR(128) NOT NULL DEFAULT '',
+            `config_json` LONGTEXT NOT NULL,
+            `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (`plate`),
+            INDEX `idx_owner` (`owner`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ]])
+    if ok then
+        sqlReady = true
+    end
+    return ok
+end
+
+local function loadAllRecords()
+    pdCache = {}
+    if getStorageMode() == 'mysql' and ensureSQLTable() then
+        local rows = Bridge.Storage.Query('SELECT `plate`, `owner`, `config_json` FROM `wu_pdvehicles`', {})
+        if type(rows) == 'table' then
+            for i = 1, #rows do
+                local row = rows[i]
+                local plate = normalizePlate(row.plate)
+                if plate ~= '' and type(row.config_json) == 'string' then
+                    local ok, decoded = pcall(json.decode, row.config_json)
+                    if ok and type(decoded) == 'table' then
+                        decoded.plate = plate
+                        decoded.owner = tostring(row.owner or decoded.owner or '')
+                        pdCache[plate] = decoded
+                    end
+                end
+            end
+        end
+        Bridge.Debug(('Loaded PD vehicles from MySQL (count=%d)'):format((type(rows) == 'table') and #rows or 0))
+    else
+        local index = Bridge.Storage.GetKvp(KVP_INDEX_KEY, {})
+        local count = 0
+        if type(index) == 'table' then
+            for plate, flag in pairs(index) do
+                if flag then
+                    local rec = Bridge.Storage.GetKvp(KVP_ITEM_PREFIX .. plate, nil)
+                    if type(rec) == 'table' then
+                        rec.plate = plate
+                        pdCache[plate] = rec
+                        count = count + 1
+                    end
+                end
+            end
+        end
+        Bridge.Debug(('Loaded PD vehicles from KVP (count=%d)'):format(count))
+    end
+    storageReady = true
+end
+
+local function persistRecord(plate, record)
+    if getStorageMode() == 'mysql' and ensureSQLTable() then
+        local ok, encoded = pcall(json.encode, record)
+        if not ok then return false end
+        local res = Bridge.Storage.Update(
+            [[
+                INSERT INTO `wu_pdvehicles` (`plate`, `owner`, `config_json`)
+                VALUES (?, ?, ?)
+                ON DUPLICATE KEY UPDATE `owner` = VALUES(`owner`), `config_json` = VALUES(`config_json`)
+            ]],
+            { plate, tostring(record.owner or ''), encoded }
+        )
+        return res ~= nil
+    else
+        local ok = Bridge.Storage.SetKvp(KVP_ITEM_PREFIX .. plate, record)
+        if not ok then return false end
+        local index = Bridge.Storage.GetKvp(KVP_INDEX_KEY, {})
+        if type(index) ~= 'table' then index = {} end
+        index[plate] = true
+        Bridge.Storage.SetKvp(KVP_INDEX_KEY, index)
+        return true
+    end
+end
+
+local function deleteRecord(plate)
+    if getStorageMode() == 'mysql' and ensureSQLTable() then
+        Bridge.Storage.Update('DELETE FROM `wu_pdvehicles` WHERE `plate` = ?', { plate })
+    else
+        Bridge.Storage.DeleteKvp(KVP_ITEM_PREFIX .. plate)
+        local index = Bridge.Storage.GetKvp(KVP_INDEX_KEY, {})
+        if type(index) == 'table' and index[plate] then
+            index[plate] = nil
+            Bridge.Storage.SetKvp(KVP_INDEX_KEY, index)
+        end
+    end
+end
+
+local function countOwnerVehicles(ownerId)
+    local count = 0
+    for _, rec in pairs(pdCache) do
+        if rec.owner == ownerId then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+-- ============================================================================
+-- StateBag 適用 & 自動復元
+-- ============================================================================
+
+local function applyStateToVehicle(veh, plateHint)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    if GetEntityType(veh) ~= 2 then return false end
+
+    local plate = normalizePlate(plateHint or GetVehicleNumberPlateText(veh))
+    if plate == '' then return false end
+
+    local record = pdCache[plate]
+    if not record then return false end
+
+    local st = Entity(veh).state
+    local payload = buildStatePayload(record)
+    st:set('wu_pdveh', payload, true)
+    if not st.wu_pdveh_live then
+        st:set('wu_pdveh_live', { l = false, s = false, t = 1 }, true)
+    end
+    Bridge.Debug(('Restored PD state on vehicle %d (plate=%s)'):format(veh, plate))
+    return true
+end
+
+local function clearStateFromVehicle(veh)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    local st = Entity(veh).state
+    st:set('wu_pdveh', nil, true)
+    st:set('wu_pdveh_live', nil, true)
+end
+
+---車両エンティティの取得と乗車確認（サーバー側検証）
+local function getPlayerDrivingVehicle(source, expectedNetId)
+    local ped = GetPlayerPed(source)
+    if not ped or ped == 0 or not DoesEntityExist(ped) then
+        return nil, 'error_invalid_player'
+    end
+
+    local veh = GetVehiclePedIsIn(ped, false)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then
+        return nil, 'error_not_in_vehicle'
+    end
+
+    if expectedNetId and NetworkGetNetworkIdFromEntity(veh) ~= expectedNetId then
+        return nil, 'error_not_in_vehicle'
+    end
+
+    if GetPedInVehicleSeat(veh, -1) ~= ped then
+        return nil, 'error_not_driver'
+    end
+
+    return veh, nil
+end
+
+---ゾーン制限チェック（Config.RequireZones = true 時のみ）
+local function isInsideAllowedZone(source)
+    if not Config.RequireZones then return true end
+    local zones = Config.Zones
+    if type(zones) ~= 'table' or #zones == 0 then return true end
+
+    local ped = GetPlayerPed(source)
+    if not ped or ped == 0 then return false end
+    local coords = GetEntityCoords(ped)
+
+    for i = 1, #zones do
+        local z = zones[i]
+        if z and z.coords and #(coords - z.coords) <= (tonumber(z.radius) or 25.0) then
+            return true
+        end
+    end
+    return false
+end
+
+-- ============================================================================
+-- サーバーコールバック（パネル起動・保存・解除）
+-- ============================================================================
+
+Bridge.Callback.Register('wu-pdvehicle:openPanel', function(source, netId)
+    if not storageReady then loadAllRecords() end
+
+    local jobOk, jobErr = Bridge.Framework.HasAllowedJob(source, Config.AllowedJobs, Config.RequireDuty)
+    if not jobOk then
+        return { ok = false, error = jobErr }
+    end
+
+    local veh, vehErr = getPlayerDrivingVehicle(source, netId)
+    if not veh then
+        return { ok = false, error = vehErr }
+    end
+
+    if not isInsideAllowedZone(source) then
+        return { ok = false, error = 'error_out_of_zone' }
+    end
+
+    local plate = normalizePlate(GetVehicleNumberPlateText(veh))
+    if plate == '' then
+        return { ok = false, error = 'error_not_in_vehicle' }
+    end
+
+    if Config.RequireOwned and not Bridge.Framework.IsVehicleOwned(source, plate, veh) then
+        return { ok = false, error = 'error_not_owned' }
+    end
+
+    local record = pdCache[plate]
+    return {
+        ok = true,
+        plate = plate,
+        hasRecord = record ~= nil,
+        origPaint = record and record.origPaint or nil,
+        record = record and {
+            enabled = true,
+            paint = record.paint,
+            lb = record.lb,
+            dc = record.dc,
+        } or nil,
+    }
+end)
+
+Bridge.Callback.Register('wu-pdvehicle:saveConfig', function(source, netId, rawData)
+    if not storageReady then loadAllRecords() end
+
+    local now = GetGameTimer()
+    local cdMs = (tonumber(ServerConfig.CooldownSeconds) or 1) * 1000
+    if playerCooldown[source] and (now - playerCooldown[source]) < cdMs then
+        return { ok = false, error = 'error_cooldown' }
+    end
+    playerCooldown[source] = now
+
+    local jobOk, jobErr = Bridge.Framework.HasAllowedJob(source, Config.AllowedJobs, Config.RequireDuty)
+    if not jobOk then
+        return { ok = false, error = jobErr }
+    end
+
+    local veh, vehErr = getPlayerDrivingVehicle(source, netId)
+    if not veh then
+        return { ok = false, error = vehErr }
+    end
+
+    if not isInsideAllowedZone(source) then
+        return { ok = false, error = 'error_out_of_zone' }
+    end
+
+    local plate = normalizePlate(GetVehicleNumberPlateText(veh))
+    if plate == '' then
+        return { ok = false, error = 'error_save_failed' }
+    end
+
+    if Config.RequireOwned and not Bridge.Framework.IsVehicleOwned(source, plate, veh) then
+        return { ok = false, error = 'error_not_owned' }
+    end
+
+    local existing = pdCache[plate]
+    local ownerId = Bridge.Framework.GetIdentifier(source) or ('src:' .. tostring(source))
+
+    local maxPerPlayer = tonumber(ServerConfig.MaxVehiclesPerPlayer) or 0
+    if not existing and maxPerPlayer > 0 and countOwnerVehicles(ownerId) >= maxPerPlayer then
+        return { ok = false, error = 'error_max_vehicles' }
+    end
+
+    if Hooks and Hooks.CanModifyVehicle then
+        local hookOk, hookErr = Hooks.CanModifyVehicle(source, 'save', plate, rawData)
+        if not hookOk then
+            return { ok = false, error = hookErr or 'error_save_failed' }
+        end
+    end
+
+    local record = sanitizeConfig(rawData, existing)
+    record.plate = plate
+    record.owner = (existing and existing.owner ~= '' and existing.owner) or ownerId
+
+    if not persistRecord(plate, record) then
+        return { ok = false, error = 'error_save_failed' }
+    end
+
+    pdCache[plate] = record
+    applyStateToVehicle(veh, plate)
+
+    if Hooks and Hooks.OnVehicleUpdated then
+        pcall(Hooks.OnVehicleUpdated, source, 'save', plate, record)
+    end
+    if Hooks and Hooks.SendLog then
+        pcall(Hooks.SendLog, source, 'PD Vehicle Saved', ('Plate: `%s` | Paint: `%s`'):format(plate, record.paint))
+    end
+
+    return {
+        ok = true,
+        plate = plate,
+        record = buildStatePayload(record),
+    }
+end)
+
+Bridge.Callback.Register('wu-pdvehicle:disableConfig', function(source, netId)
+    if not storageReady then loadAllRecords() end
+
+    local jobOk, jobErr = Bridge.Framework.HasAllowedJob(source, Config.AllowedJobs, Config.RequireDuty)
+    if not jobOk then
+        return { ok = false, error = jobErr }
+    end
+
+    local veh, vehErr = getPlayerDrivingVehicle(source, netId)
+    if not veh then
+        return { ok = false, error = vehErr }
+    end
+
+    local plate = normalizePlate(GetVehicleNumberPlateText(veh))
+    if plate == '' then
+        return { ok = false, error = 'error_save_failed' }
+    end
+
+    if Config.RequireOwned and not Bridge.Framework.IsVehicleOwned(source, plate, veh) then
+        return { ok = false, error = 'error_not_owned' }
+    end
+
+    if Hooks and Hooks.CanModifyVehicle then
+        local hookOk, hookErr = Hooks.CanModifyVehicle(source, 'disable', plate, nil)
+        if not hookOk then
+            return { ok = false, error = hookErr or 'error_save_failed' }
+        end
+    end
+
+    local existing = pdCache[plate]
+    local origPaint = existing and existing.origPaint or nil
+
+    pdCache[plate] = nil
+    deleteRecord(plate)
+    clearStateFromVehicle(veh)
+
+    if Hooks and Hooks.OnVehicleUpdated then
+        pcall(Hooks.OnVehicleUpdated, source, 'disable', plate, nil)
+    end
+    if Hooks and Hooks.SendLog then
+        pcall(Hooks.SendLog, source, 'PD Vehicle Disabled', ('Plate: `%s`'):format(plate))
+    end
+
+    return {
+        ok = true,
+        origPaint = origPaint,
+    }
+end)
+
+-- ============================================================================
+-- ライト / サイレン ライブ状態同期（全クライアント StateBag 配信）
+-- ============================================================================
+
+RegisterNetEvent('wu-pdvehicle:server:setLiveState', function(netId, action)
+    local src = source
+    if type(netId) ~= 'number' or type(action) ~= 'string' then return end
+
+    local ctrl = Config.SirenControl or {}
+    if ctrl.RequireJob ~= false then
+        local jobOk = Bridge.Framework.HasAllowedJob(src, Config.AllowedJobs, ctrl.RequireDuty == true)
+        if not jobOk then return end
+    end
+
+    local ped = GetPlayerPed(src)
+    if not ped or ped == 0 then return end
+
+    -- 降車時の一時停止（既に車両から降りているため netId から対象車両を解決）
+    if action == 'driver_exit' then
+        if ctrl.PauseOnExit == false then return end
+        local veh = NetworkGetEntityFromNetworkId(netId)
+        if not veh or veh == 0 or not DoesEntityExist(veh) or GetEntityType(veh) ~= 2 then return end
+        -- 誰か別のドライバーがすでに運転席にいる場合は止めない
+        local currentDriver = GetPedInVehicleSeat(veh, -1)
+        if currentDriver ~= 0 and currentDriver ~= ped then return end
+
+        local st = Entity(veh).state
+        if not st.wu_pdveh then return end
+        local live = st.wu_pdveh_live
+        if type(live) ~= 'table' or (not live.l and not live.s) then return end
+
+        st:set('wu_pdveh_live', {
+            l = false,
+            s = false,
+            t = tonumber(live.t) or 1,
+            mem = { l = live.l == true, s = live.s == true },
+            silent = true,
+        }, true)
+        return
+    end
+
+    local veh = GetVehiclePedIsIn(ped, false)
+    if not veh or veh == 0 or NetworkGetNetworkIdFromEntity(veh) ~= netId then return end
+    if ctrl.RequireDriver ~= false and GetPedInVehicleSeat(veh, -1) ~= ped then return end
+
+    local st = Entity(veh).state
+    if not st.wu_pdveh then
+        -- もし未同期ならキャッシュから即復旧を試みる
+        if not applyStateToVehicle(veh) then return end
+    end
+
+    local live = st.wu_pdveh_live
+    local lights = (type(live) == 'table' and live.l == true) or false
+    local siren  = (type(live) == 'table' and live.s == true) or false
+    local tone   = (type(live) == 'table' and tonumber(live.t)) or 1
+    local maxTones = math.max(1, #Config.Sirens)
+
+    -- 再乗車時の自動復帰
+    if action == 'driver_enter' then
+        if ctrl.PauseOnExit == false then return end
+        local mem = (type(live) == 'table' and type(live.mem) == 'table') and live.mem or nil
+        if not mem or (not mem.l and not mem.s) then return end
+        st:set('wu_pdveh_live', {
+            l = mem.l == true,
+            s = mem.s == true,
+            t = tone,
+            mem = nil,
+            silent = true,
+        }, true)
+        return
+    end
+
+    if action == 'cycle_emergency' then
+        if not lights and not siren then
+            -- 両方OFF -> 両方ON
+            lights = true
+            siren = true
+        elseif lights and siren then
+            -- 両方ON -> 光ON / 音OFF
+            lights = true
+            siren = false
+        else
+            -- 光ON / 音OFF -> 両方OFF
+            lights = false
+            siren = false
+        end
+    elseif action == 'cycle_tone' then
+        tone = (tone % maxTones) + 1
+    else
+        return
+    end
+
+    st:set('wu_pdveh_live', { l = lights, s = siren, t = tone, mem = nil }, true)
+end)
+
+---サードパーティガレージ等でプレート設定が遅れた場合のワンショット同期フォールバック
+RegisterNetEvent('wu-pdvehicle:server:requestSync', function(netId)
+    if type(netId) ~= 'number' or not storageReady then return end
+    local veh = NetworkGetEntityFromNetworkId(netId)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    if Entity(veh).state.wu_pdveh then return end
+    applyStateToVehicle(veh)
+end)
+
+-- ============================================================================
+-- ガレージ出庫・スポーン時の自動復元フック
+-- ============================================================================
+
+-- 1. Qbox Garages 直接フック（最速・確実）
+AddEventHandler('qbx_garages:server:vehicleSpawned', function(veh)
+    if not storageReady then return end
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    applyStateToVehicle(veh)
+end)
+
+-- 2. 汎用 OneSync 車両生成フック（他社ガレージ・リログ後スポーンも自動復元）
+AddEventHandler('entityCreated', function(entity)
+    if not storageReady then return end
+    if not entity or entity == 0 or not DoesEntityExist(entity) then return end
+    if GetEntityType(entity) ~= 2 then return end
+
+    -- プレートが設定されるまで150msだけ待機してO(1)キャッシュ照合
+    SetTimeout(150, function()
+        if DoesEntityExist(entity) and not Entity(entity).state.wu_pdveh then
+            applyStateToVehicle(entity)
+        end
+    end)
+end)
+
+-- 3. 起動時ロード＆既存車両への再適用（ensure / restart wu-pdvehicle 時も即復元）
+CreateThread(function()
+    Wait(250)
+    loadAllRecords()
+
+    local vehicles = GetAllVehicles()
+    if type(vehicles) == 'table' then
+        for i = 1, #vehicles do
+            local veh = vehicles[i]
+            if DoesEntityExist(veh) then
+                applyStateToVehicle(veh)
+            end
+        end
+    end
+end)
+
+AddEventHandler('playerDropped', function()
+    playerCooldown[source] = nil
+end)

@@ -1,0 +1,789 @@
+-- ============================================================================
+-- wu-pdvehicle | Ultra-Lightweight 3D Renderer (Roof Lightbar & POLICE Decals)
+-- 特徴:
+--   1. 周囲にPD車両が0台のときは描画ループ完全停止 (0.00ms idle)
+--   2. 車両1台につき GetEntityMatrix 1回のみ、ローカル座標はキャッシュ済みの純Lua計算
+--   3. カメラ背面カリング＋距離カリング＋画面外カリング(IsEntityOnScreen)
+--   4. デフォルト0エンティティ薄型LEDバー描画 + 任意カスタム.ydrプロップスロット両対応
+-- ============================================================================
+
+PdRenderer = {}
+
+local TXD_NAME = 'wu_pdveh_txd'
+local TEX_POLICE_WHITE = 'police_white'
+local TEX_POLICE_BLACK = 'police_black'
+local TEX_LB_LENS      = 'lb_lens'
+local TEX_LB_GLOW      = 'lb_glow'
+
+local TWO_PI = math.pi * 2.0
+local DEG2RAD = math.pi / 180.0
+local math_sin = math.sin
+local math_cos = math.cos
+local math_floor = math.floor
+
+local texturesReady = false
+local renderThreadRunning = false
+
+-- ランタイムキャッシュ
+local modelDimCache = {}  -- [modelHash] = { min = vec3, max = vec3 }
+local activeVehicles = {} -- 配列: { veh, cfg, live, distSq }
+local attachedProps = {}  -- [veh] = { lb = propHandle, dc = propHandle }
+
+-- プレビュー上書き（/pdcar 調整中のみ使用）
+local previewVeh = 0
+local previewCfg = nil
+local previewTestLights = false
+
+-- GetEntityMatrix の forward/right 順序の自動キャリブレーション
+local matrixChecked = false
+local matrixFirstIsForward = true
+
+-- 描画ネイティブのローカルキャッシュ（Lua高速化）
+local DrawTexturedPoly = DrawTexturedPoly
+local DrawPoly = DrawPoly
+local DrawLightWithRange = DrawLightWithRange
+local GetEntityMatrix = GetEntityMatrix
+local GetEntityCoords = GetEntityCoords
+local GetFinalRenderedCamCoord = GetFinalRenderedCamCoord
+local GetFinalRenderedCamRot = GetFinalRenderedCamRot
+local DoesEntityExist = DoesEntityExist
+local IsEntityOnScreen = IsEntityOnScreen
+local GetGameTimer = GetGameTimer
+
+-- ============================================================================
+-- テクスチャ初期化（起動時に1回だけVRAMへロード）
+-- ============================================================================
+
+local function initRuntimeTextures()
+    if texturesReady then return end
+    local txd = CreateRuntimeTxd(TXD_NAME)
+    if not txd then return end
+
+    local whitePath = (Config.Decals and Config.Decals.Textures and Config.Decals.Textures.white) or 'assets/police_white.png'
+    local blackPath = (Config.Decals and Config.Decals.Textures and Config.Decals.Textures.black) or 'assets/police_black.png'
+
+    CreateRuntimeTextureFromImage(txd, TEX_POLICE_WHITE, whitePath)
+    CreateRuntimeTextureFromImage(txd, TEX_POLICE_BLACK, blackPath)
+    CreateRuntimeTextureFromImage(txd, TEX_LB_LENS,      'assets/lb_lens.png')
+    CreateRuntimeTextureFromImage(txd, TEX_LB_GLOW,      'assets/lb_glow.png')
+
+    texturesReady = true
+end
+
+-- ============================================================================
+-- ジオメトリ計算ヘルパー（車両1台あたり GetEntityMatrix 1回）
+-- ============================================================================
+
+local function getVehicleDims(veh)
+    local hash = GetEntityModel(veh)
+    local cached = modelDimCache[hash]
+    if cached then return cached end
+    local minD, maxD = GetModelDimensions(hash)
+    cached = { min = minD, max = maxD }
+    modelDimCache[hash] = cached
+    return cached
+end
+
+local function getVehicleBasis(veh)
+    local v1, v2, up, pos = GetEntityMatrix(veh)
+    if not matrixChecked then
+        local fwd = GetEntityForwardVector(veh)
+        local d1 = v1.x * fwd.x + v1.y * fwd.y + v1.z * fwd.z
+        local d2 = v2.x * fwd.x + v2.y * fwd.y + v2.z * fwd.z
+        matrixFirstIsForward = (d1 >= d2)
+        matrixChecked = true
+    end
+    if matrixFirstIsForward then
+        return v2, v1, up, pos -- right, forward, up, pos
+    else
+        return v1, v2, up, pos -- right, forward, up, pos
+    end
+end
+
+---ローカル座標 (lx=right, ly=forward, lz=up) をワールド座標へ変換（ネイティブ呼び出しゼロ）
+local function toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, ly, lz)
+    return
+        px + rx * lx + fx * ly + ux * lz,
+        py + ry * lx + fy * ly + uy * lz,
+        pz + rz * lx + fz * ly + uz * lz
+end
+
+---カメラ向き判定付きテクスチャクワッド描画（背面は0ポリゴンでスキップ）
+--- pTL=左上(0,0), pTR=右上(1,0), pBR=右下(1,1), pBL=左下(0,1)
+local function drawTexturedQuad(
+    camX, camY, camZ,
+    nx, ny, nz,
+    tlx, tly, tlz,
+    trx, try_, trz,
+    brx, bry, brz,
+    blx, bly, blz,
+    r, g, b, a,
+    texName
+)
+    -- 面の中心とカメラのベクトル内積で背面カリング
+    local cx = (tlx + brx) * 0.5
+    local cy = (tly + bry) * 0.5
+    local cz = (tlz + brz) * 0.5
+    local dot = (camX - cx) * nx + (camY - cy) * ny + (camZ - cz) * nz
+    if dot <= -0.02 then
+        return
+    end
+
+    -- 表・裏両巻き描画（背面は上で弾済みのため、見えている面のみ確実に可視化）
+    DrawTexturedPoly(
+        tlx, tly, tlz,
+        trx, try_, trz,
+        brx, bry, brz,
+        r, g, b, a,
+        TXD_NAME, texName,
+        0.0, 0.0, 1.0,
+        1.0, 0.0, 1.0,
+        1.0, 1.0, 1.0
+    )
+    DrawTexturedPoly(
+        tlx, tly, tlz,
+        brx, bry, brz,
+        trx, try_, trz,
+        r, g, b, a,
+        TXD_NAME, texName,
+        0.0, 0.0, 1.0,
+        1.0, 1.0, 1.0,
+        1.0, 0.0, 1.0
+    )
+    DrawTexturedPoly(
+        tlx, tly, tlz,
+        brx, bry, brz,
+        blx, bly, blz,
+        r, g, b, a,
+        TXD_NAME, texName,
+        0.0, 0.0, 1.0,
+        1.0, 1.0, 1.0,
+        0.0, 1.0, 1.0
+    )
+    DrawTexturedPoly(
+        tlx, tly, tlz,
+        blx, bly, blz,
+        brx, bry, brz,
+        r, g, b, a,
+        TXD_NAME, texName,
+        0.0, 0.0, 1.0,
+        0.0, 1.0, 1.0,
+        1.0, 1.0, 1.0
+    )
+end
+
+---単色ポリゴンクワッド描画（ライトバー上面・側面ハウジング用、背面カリング付き）
+local function drawSolidQuad(
+    camX, camY, camZ,
+    nx, ny, nz,
+    ax, ay, az,
+    bx, by, bz,
+    cx, cy, cz,
+    dx, dy, dz,
+    r, g, b, a
+)
+    local mx = (ax + cx) * 0.5
+    local my = (ay + cy) * 0.5
+    local mz = (az + cz) * 0.5
+    if ((camX - mx) * nx + (camY - my) * ny + (camZ - mz) * nz) <= -0.02 then
+        return
+    end
+    DrawPoly(ax, ay, az, bx, by, bz, cx, cy, cz, r, g, b, a)
+    DrawPoly(ax, ay, az, cx, cy, cz, bx, by, bz, r, g, b, a)
+    DrawPoly(ax, ay, az, cx, cy, cz, dx, dy, dz, r, g, b, a)
+    DrawPoly(ax, ay, az, dx, dy, dz, cx, cy, cz, r, g, b, a)
+end
+
+-- ============================================================================
+-- 屋根上パトランプ描画（マウント脚付き薄型エアロLEDバー + 光学レンズ + 滑らかコロナ光）
+-- ============================================================================
+
+local function lerpInt(a, b, t)
+    return math_floor(a + (b - a) * t + 0.5)
+end
+
+---カメラ常時正対の3Dコロナ/ブルーム描画（距離遠近・壁オクルージョン対応）
+local function drawGlowBillboard(
+    wx, wy, wz,
+    cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz,
+    halfW, halfH,
+    r, g, b, a
+)
+    if a <= 4 then return end
+    -- バー本体にめり込まないようカメラ方向へわずかに手前へオフセット
+    local bx = wx - cFx * 0.14
+    local by = wy - cFy * 0.14
+    local bz = wz - cFz * 0.14
+
+    local rx = cRx * halfW
+    local ry = cRy * halfW
+    local rz = cRz * halfW
+    local ux = cUx * halfH
+    local uy = cUy * halfH
+    local uz = cUz * halfH
+
+    local tlx, tly, tlz = bx - rx + ux, by - ry + uy, bz - rz + uz
+    local trx, try_, trz = bx + rx + ux, by + ry + uy, bz + rz + uz
+    local brx, bry, brz = bx + rx - ux, by + ry - uy, bz + rz - uz
+    local blx, bly, blz = bx - rx - ux, by - ry - uy, bz - rz - uz
+
+    DrawTexturedPoly(
+        tlx, tly, tlz, trx, try_, trz, brx, bry, brz,
+        r, g, b, a, TXD_NAME, TEX_LB_GLOW,
+        0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0
+    )
+    DrawTexturedPoly(
+        tlx, tly, tlz, brx, bry, brz, trx, try_, trz,
+        r, g, b, a, TXD_NAME, TEX_LB_GLOW,
+        0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0
+    )
+    DrawTexturedPoly(
+        tlx, tly, tlz, brx, bry, brz, blx, bly, blz,
+        r, g, b, a, TXD_NAME, TEX_LB_GLOW,
+        0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0
+    )
+    DrawTexturedPoly(
+        tlx, tly, tlz, blx, bly, blz, brx, bry, brz,
+        r, g, b, a, TXD_NAME, TEX_LB_GLOW,
+        0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0
+    )
+end
+
+---左右マウントブラケット脚（屋根から浮かない接地感を演出）
+local function drawMountFoot(
+    camX, camY, camZ,
+    rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
+    footX, cy, zBot, zTop
+)
+    local fw = 0.032
+    local fd = 0.095
+    local aX, aY, aZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX - fw, cy + fd, zBot)
+    local bX, bY, bZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX + fw, cy + fd, zBot)
+    local cX, cY, cZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX + fw, cy + fd, zTop)
+    local dX, dY, dZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX - fw, cy + fd, zTop)
+
+    local eX, eY, eZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX - fw, cy - fd, zBot)
+    local fX, fY, fZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX + fw, cy - fd, zBot)
+    local gX, gY, gZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX + fw, cy - fd, zTop)
+    local hX, hY, hZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX - fw, cy - fd, zTop)
+
+    -- 前・後・外・内の4面（マットブラック金属）
+    drawSolidQuad(camX, camY, camZ,  fx,  fy,  fz, dX, dY, dZ, cX, cY, cZ, bX, bY, bZ, aX, aY, aZ, 18, 20, 26, 255)
+    drawSolidQuad(camX, camY, camZ, -fx, -fy, -fz, gX, gY, gZ, hX, hY, hZ, eX, eY, eZ, fX, fY, fZ, 18, 20, 26, 255)
+    drawSolidQuad(camX, camY, camZ, -rx, -ry, -rz, dX, dY, dZ, hX, hY, hZ, eX, eY, eZ, aX, aY, aZ, 24, 28, 34, 255)
+    drawSolidQuad(camX, camY, camZ,  rx,  ry,  rz, gX, gY, gZ, cX, cY, cZ, bX, bY, bZ, fX, fY, fZ, 24, 28, 34, 255)
+end
+
+local function renderRoofLightbar(
+    camX, camY, camZ,
+    cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz,
+    rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
+    dims, lbOff, lightsOn, redOuter, redInner, blueOuter, blueInner, drawMesh
+)
+    local cfgLb = Config.Lightbar
+    local cx = (lbOff and lbOff.x) or 0.0
+    local cy = (lbOff and lbOff.y) or 0.0
+    local baseZ = dims.max.z + (cfgLb.RoofMarginZ or 0.02) + ((lbOff and lbOff.z) or 0.0)
+
+    local redAvg  = (redOuter + redInner) * 0.5
+    local blueAvg = (blueOuter + blueInner) * 0.5
+
+    -- 1. 滑らかな動的ワールド光源（路面・壁への連続ウェーブ反射光）
+    if lightsOn and Config.Performance.EnableWorldLights ~= false then
+        local range = cfgLb.LightRange or 14.0
+        local maxIntensity = cfgLb.LightIntensity or 3.2
+        if redAvg > 0.05 then
+            local lx, ly, lz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - 0.36, cy, baseZ + 0.14)
+            DrawLightWithRange(lx, ly, lz, 255, 24, 34, range, maxIntensity * redAvg)
+        end
+        if blueAvg > 0.05 then
+            local bx, by, bz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + 0.36, cy, baseZ + 0.14)
+            DrawLightWithRange(bx, by, bz, 24, 118, 255, range, maxIntensity * blueAvg)
+        end
+    end
+
+    if not drawMesh then return end
+
+    -- 2. エアロLEDバー寸法定義（マウント脚 + 薄型アルミ土台 + 面取り光学レンズ + トップキャップ）
+    local hw = (cfgLb.Width or 1.06) * 0.5
+    local hd = (cfgLb.Depth or 0.24) * 0.5
+    local h  = cfgLb.Height or 0.085
+
+    local zFoot = baseZ - 0.055 -- 屋根にしっかり差し込む脚の下端
+    local zBase = baseZ         -- アルミシャーシ下端
+    local zLens0 = baseZ + 0.018
+    local zLens1 = baseZ + h - 0.012
+    local zTop   = baseZ + h
+
+    -- マウント脚（左右2本）
+    drawMountFoot(camX, camY, camZ, rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.72, cy, zFoot, zBase + 0.005)
+    drawMountFoot(camX, camY, camZ, rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.72, cy, zFoot, zBase + 0.005)
+
+    -- コーナー面取り幅（八角形エアロシルエット）
+    local bevX = hw * 0.84
+    local bevY = hd * 0.52
+    local midX = hw * 0.11
+
+    -- 消灯スモーク <-> 点灯フル発光の連続ティント計算
+    local rLv = lightsOn and redAvg or 0.0
+    local bLv = lightsOn and blueAvg or 0.0
+
+    local rTintR = lerpInt(115, 255, rLv)
+    local rTintG = lerpInt(28,  52,  rLv)
+    local rTintB = lerpInt(34,  64,  rLv)
+
+    local bTintR = lerpInt(26,  52,  bLv)
+    local bTintG = lerpInt(58,  158, bLv)
+    local bTintB = lerpInt(120, 255, bLv)
+
+    -- レンズ外周8点（下段 zLens0 / 上段 zLens1）
+    -- Front: (-bevX, +hd) .. (+bevX, +hd)
+    -- Corner Left Front -> Left End: (-hw, +bevY) .. (-hw, -bevY)
+    local pFL0x, pFL0y, pFL0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy + hd, zLens0)
+    local pFL1x, pFL1y, pFL1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy + hd, zLens1)
+    local pFMl0x, pFMl0y, pFMl0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - midX, cy + hd, zLens0)
+    local pFMl1x, pFMl1y, pFMl1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - midX, cy + hd, zLens1)
+    local pFMr0x, pFMr0y, pFMr0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + midX, cy + hd, zLens0)
+    local pFMr1x, pFMr1y, pFMr1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + midX, cy + hd, zLens1)
+    local pFR0x, pFR0y, pFR0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy + hd, zLens0)
+    local pFR1x, pFR1y, pFR1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy + hd, zLens1)
+
+    local pBL0x, pBL0y, pBL0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy - hd, zLens0)
+    local pBL1x, pBL1y, pBL1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy - hd, zLens1)
+    local pBMl0x, pBMl0y, pBMl0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - midX, cy - hd, zLens0)
+    local pBMl1x, pBMl1y, pBMl1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - midX, cy - hd, zLens1)
+    local pBMr0x, pBMr0y, pBMr0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + midX, cy - hd, zLens0)
+    local pBMr1x, pBMr1y, pBMr1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + midX, cy - hd, zLens1)
+    local pBR0x, pBR0y, pBR0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy - hd, zLens0)
+    local pBR1x, pBR1y, pBR1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy - hd, zLens1)
+
+    local pLF0x, pLF0y, pLF0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw, cy + bevY, zLens0)
+    local pLF1x, pLF1y, pLF1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw, cy + bevY, zLens1)
+    local pLB0x, pLB0y, pLB0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw, cy - bevY, zLens0)
+    local pLB1x, pLB1y, pLB1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw, cy - bevY, zLens1)
+
+    local pRF0x, pRF0y, pRF0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw, cy + bevY, zLens0)
+    local pRF1x, pRF1y, pRF1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw, cy + bevY, zLens1)
+    local pRB0x, pRB0y, pRB0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw, cy - bevY, zLens0)
+    local pRB1x, pRB1y, pRB1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw, cy - bevY, zLens1)
+
+    -- ベースアルミシャーシ（下段の引き締めフレーム）
+    local bFLx, bFLy, bFLz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy + hd, zBase)
+    local bFRx, bFRy, bFRz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy + hd, zBase)
+    local bBLx, bBLy, bBLz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy - hd, zBase)
+    local bBRx, bBRy, bBRz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy - hd, zBase)
+    drawSolidQuad(camX, camY, camZ,  fx,  fy,  fz, pFL0x, pFL0y, pFL0z, pFR0x, pFR0y, pFR0z, bFRx, bFRy, bFRz, bFLx, bFLy, bFLz, 22, 26, 33, 255)
+    drawSolidQuad(camX, camY, camZ, -fx, -fy, -fz, pBR0x, pBR0y, pBR0z, pBL0x, pBL0y, pBL0z, bBLx, bBLy, bBLz, bBRx, bBRy, bBRz, 22, 26, 33, 255)
+
+    -- 前面 (+forward): 左赤光学レンズ / 中央ダークブリッジ / 右青光学レンズ
+    drawTexturedQuad(camX, camY, camZ, fx, fy, fz,
+        pFMl1x, pFMl1y, pFMl1z, pFL1x, pFL1y, pFL1z, pFL0x, pFL0y, pFL0z, pFMl0x, pFMl0y, pFMl0z,
+        rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
+    drawSolidQuad(camX, camY, camZ, fx, fy, fz,
+        pFMl1x, pFMl1y, pFMl1z, pFMr1x, pFMr1y, pFMr1z, pFMr0x, pFMr0y, pFMr0z, pFMl0x, pFMl0y, pFMl0z,
+        24, 28, 36, 255)
+    drawTexturedQuad(camX, camY, camZ, fx, fy, fz,
+        pFR1x, pFR1y, pFR1z, pFMr1x, pFMr1y, pFMr1z, pFMr0x, pFMr0y, pFMr0z, pFR0x, pFR0y, pFR0z,
+        bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
+
+    -- 背面 (-forward): 左赤光学レンズ / 中央ダークブリッジ / 右青光学レンズ
+    drawTexturedQuad(camX, camY, camZ, -fx, -fy, -fz,
+        pBL1x, pBL1y, pBL1z, pBMl1x, pBMl1y, pBMl1z, pBMl0x, pBMl0y, pBMl0z, pBL0x, pBL0y, pBL0z,
+        rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
+    drawSolidQuad(camX, camY, camZ, -fx, -fy, -fz,
+        pBMl1x, pBMl1y, pBMl1z, pBMr1x, pBMr1y, pBMr1z, pBMr0x, pBMr0y, pBMr0z, pBMl0x, pBMl0y, pBMl0z,
+        24, 28, 36, 255)
+    drawTexturedQuad(camX, camY, camZ, -fx, -fy, -fz,
+        pBMr1x, pBMr1y, pBMr1z, pBR1x, pBR1y, pBR1z, pBR0x, pBR0y, pBR0z, pBMr0x, pBMr0y, pBMr0z,
+        bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
+
+    -- 左右コーナー面取り＆エンドレンズ（斜め45度アングルでエアロ形状を表現）
+    local nLFx, nLFy, nLFz = (-rx + fx) * 0.707, (-ry + fy) * 0.707, (-rz + fz) * 0.707
+    local nLBx, nLBy, nLBz = (-rx - fx) * 0.707, (-ry - fy) * 0.707, (-rz - fz) * 0.707
+    local nRFx, nRFy, nRFz = ( rx + fx) * 0.707, ( ry + fy) * 0.707, ( rz + fz) * 0.707
+    local nRBx, nRBy, nRBz = ( rx - fx) * 0.707, ( ry - fy) * 0.707, ( rz - fz) * 0.707
+
+    drawTexturedQuad(camX, camY, camZ, nLFx, nLFy, nLFz,
+        pFL1x, pFL1y, pFL1z, pLF1x, pLF1y, pLF1z, pLF0x, pLF0y, pLF0z, pFL0x, pFL0y, pFL0z,
+        rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
+    drawTexturedQuad(camX, camY, camZ, -rx, -ry, -rz,
+        pLF1x, pLF1y, pLF1z, pLB1x, pLB1y, pLB1z, pLB0x, pLB0y, pLB0z, pLF0x, pLF0y, pLF0z,
+        rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
+    drawTexturedQuad(camX, camY, camZ, nLBx, nLBy, nLBz,
+        pLB1x, pLB1y, pLB1z, pBL1x, pBL1y, pBL1z, pBL0x, pBL0y, pBL0z, pLB0x, pLB0y, pLB0z,
+        rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
+
+    drawTexturedQuad(camX, camY, camZ, nRFx, nRFy, nRFz,
+        pRF1x, pRF1y, pRF1z, pFR1x, pFR1y, pFR1z, pFR0x, pFR0y, pFR0z, pRF0x, pRF0y, pRF0z,
+        bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
+    drawTexturedQuad(camX, camY, camZ, rx, ry, rz,
+        pRB1x, pRB1y, pRB1z, pRF1x, pRF1y, pRF1z, pRF0x, pRF0y, pRF0z, pRB0x, pRB0y, pRB0z,
+        bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
+    drawTexturedQuad(camX, camY, camZ, nRBx, nRBy, nRBz,
+        pBR1x, pBR1y, pBR1z, pRB1x, pRB1y, pRB1z, pRB0x, pRB0y, pRB0z, pBR0x, pBR0y, pBR0z,
+        bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
+
+    -- トップアルミカバー（中央がわずかに盛り上がったエアロキャップ）
+    local tFLx, tFLy, tFLz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX * 0.94, cy + hd * 0.82, zTop)
+    local tFRx, tFRy, tFRz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX * 0.94, cy + hd * 0.82, zTop)
+    local tBLx, tBLy, tBLz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX * 0.94, cy - hd * 0.82, zTop)
+    local tBRx, tBRy, tBRz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX * 0.94, cy - hd * 0.82, zTop)
+
+    drawSolidQuad(camX, camY, camZ, ux, uy, uz, tFLx, tFLy, tFLz, tFRx, tFRy, tFRz, tBRx, tBRy, tBRz, tBLx, tBLy, tBLz, 26, 31, 40, 255)
+    -- 前後テーパー傾斜縁
+    drawSolidQuad(camX, camY, camZ, (fx + ux) * 0.7, (fy + uy) * 0.7, (fz + uz) * 0.7,
+        tFLx, tFLy, tFLz, tFRx, tFRy, tFRz, pFR1x, pFR1y, pFR1z, pFL1x, pFL1y, pFL1z, 34, 40, 52, 255)
+    drawSolidQuad(camX, camY, camZ, (-fx + ux) * 0.7, (-fy + uy) * 0.7, (-fz + uz) * 0.7,
+        tBRx, tBRy, tBRz, tBLx, tBLy, tBLz, pBL1x, pBL1y, pBL1z, pBR1x, pBR1y, pBR1z, 34, 40, 52, 255)
+    -- 左右トップ蓋
+    drawSolidQuad(camX, camY, camZ, ux, uy, uz, pLF1x, pLF1y, pLF1z, tFLx, tFLy, tFLz, tBLx, tBLy, tBLz, pLB1x, pLB1y, pLB1z, 22, 26, 34, 255)
+    drawSolidQuad(camX, camY, camZ, ux, uy, uz, tFRx, tFRy, tFRz, pRF1x, pRF1y, pRF1z, pRB1x, pRB1y, pRB1z, tBRx, tBRy, tBRz, 22, 26, 34, 255)
+
+    -- 3. 点灯時の滑らかな3Dコロナ/ブルーム発光（左右2灯ずつ、わずかな位相差で波打つ輝き）
+    if lightsOn then
+        local zMid = (zLens0 + zLens1) * 0.5
+        -- 左赤・外側
+        if redOuter > 0.08 then
+            local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.68, cy, zMid)
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42, 0.24, 255, 32, 42, math_floor(195 * redOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16, 0.10, 255, 225, 225, math_floor(220 * redOuter))
+        end
+        -- 左赤・内側
+        if redInner > 0.08 then
+            local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.30, cy, zMid)
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36, 0.20, 255, 38, 48, math_floor(175 * redInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14, 0.09, 255, 225, 225, math_floor(200 * redInner))
+        end
+        -- 右青・内側
+        if blueInner > 0.08 then
+            local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.30, cy, zMid)
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36, 0.20, 32, 132, 255, math_floor(175 * blueInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14, 0.09, 215, 240, 255, math_floor(200 * blueInner))
+        end
+        -- 右青・外側
+        if blueOuter > 0.08 then
+            local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.68, cy, zMid)
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42, 0.24, 28, 125, 255, math_floor(195 * blueOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16, 0.10, 215, 240, 255, math_floor(220 * blueOuter))
+        end
+    end
+end
+
+-- ============================================================================
+-- 3D「POLICE」デカール描画（左ドア / 右ドア / ボンネット / リア個別ON/OFF）
+-- ============================================================================
+
+local function renderPoliceDecals(
+    camX, camY, camZ,
+    rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
+    dims, dc
+)
+    if not dc then return end
+    if not (dc.ld or dc.rd or dc.hd or dc.rr) then return end
+
+    local tex = (dc.color == 'black') and TEX_POLICE_BLACK or TEX_POLICE_WHITE
+    local scale = tonumber(dc.scale) or 1.0
+    local cfgDc = Config.Decals
+
+    -- 1. 左ドア (-right 向き: 左から見て 前が左・後ろが右 -> TL=+y, TR=-y)
+    if dc.ld then
+        local hw = (cfgDc.SideWidth or 0.88) * 0.5 * scale
+        local hh = (cfgDc.SideHeight or 0.22) * 0.5 * scale
+        local lx = dims.min.x - 0.022 - (dc.sideOut or 0.0)
+        local cy = (dc.sideY or 0.0)
+        local cz = 0.05 + (dc.sideZ or 0.0)
+
+        local tlx, tly, tlz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy + hw, cz + hh)
+        local trx, try_, trz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy - hw, cz + hh)
+        local brx, bry, brz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy - hw, cz - hh)
+        local blx, bly, blz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy + hw, cz - hh)
+
+        drawTexturedQuad(
+            camX, camY, camZ, -rx, -ry, -rz,
+            tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
+            255, 255, 255, 255, tex
+        )
+    end
+
+    -- 2. 右ドア (+right 向き: 右から見て 後ろが左・前が右 -> TL=-y, TR=+y)
+    if dc.rd then
+        local hw = (cfgDc.SideWidth or 0.88) * 0.5 * scale
+        local hh = (cfgDc.SideHeight or 0.22) * 0.5 * scale
+        local lx = dims.max.x + 0.022 + (dc.sideOut or 0.0)
+        local cy = (dc.sideY or 0.0)
+        local cz = 0.05 + (dc.sideZ or 0.0)
+
+        local tlx, tly, tlz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy - hw, cz + hh)
+        local trx, try_, trz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy + hw, cz + hh)
+        local brx, bry, brz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy + hw, cz - hh)
+        local blx, bly, blz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy - hw, cz - hh)
+
+        drawTexturedQuad(
+            camX, camY, camZ, rx, ry, rz,
+            tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
+            255, 255, 255, 255, tex
+        )
+    end
+
+    -- 3. ボンネット (+up 向き、やや前傾: 正面から見て左から右へ読める -> TL=+x, TR=-x)
+    if dc.hd then
+        local hw = (cfgDc.HoodWidth or 0.78) * 0.5 * scale
+        local hh = (cfgDc.HoodHeight or 0.195) * 0.5 * scale
+        local cy = dims.max.y * 0.58 + (dc.hoodY or 0.0)
+        local cz = dims.max.z * 0.34 + (dc.hoodZ or 0.0)
+        local slopeDrop = hh * 0.22 -- ボンネット傾斜に合わせる
+
+        local tlx, tly, tlz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,  hw, cy - hh, cz + slopeDrop)
+        local trx, try_, trz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -hw, cy - hh, cz + slopeDrop)
+        local brx, bry, brz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -hw, cy + hh, cz - slopeDrop)
+        local blx, bly, blz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,  hw, cy + hh, cz - slopeDrop)
+
+        drawTexturedQuad(
+            camX, camY, camZ, ux, uy, uz,
+            tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
+            255, 255, 255, 255, tex
+        )
+    end
+
+    -- 4. リア (-forward 向き: 後ろから見て左が-x、右が+x -> TL=-x, TR=+x)
+    if dc.rr then
+        local hw = (cfgDc.RearWidth or 0.62) * 0.5 * scale
+        local hh = (cfgDc.RearHeight or 0.155) * 0.5 * scale
+        local cy = dims.min.y - 0.025 - (dc.rearOut or 0.0)
+        local cz = dims.max.z * 0.18 + (dc.rearZ or 0.0)
+
+        local tlx, tly, tlz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -hw, cy, cz + hh)
+        local trx, try_, trz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,  hw, cy, cz + hh)
+        local brx, bry, brz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,  hw, cy, cz - hh)
+        local blx, bly, blz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -hw, cy, cz - hh)
+
+        drawTexturedQuad(
+            camX, camY, camZ, -fx, -fy, -fz,
+            tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
+            255, 255, 255, 255, tex
+        )
+    end
+end
+
+-- ============================================================================
+-- オプション カスタムプロップ管理（Config.Lightbar.Mode == 'prop' 時のみ稼働）
+-- ============================================================================
+
+local function ensurePropAttached(veh, lbOff)
+    if Config.Lightbar.Mode ~= 'prop' or not Config.Lightbar.PropModel then return end
+    local modelHash = type(Config.Lightbar.PropModel) == 'number'
+        and Config.Lightbar.PropModel
+        or joaat(Config.Lightbar.PropModel)
+
+    if not IsModelInCdimage(modelHash) then return end
+
+    local entry = attachedProps[veh]
+    local dims = getVehicleDims(veh)
+    local ox = (lbOff and lbOff.x) or 0.0
+    local oy = (lbOff and lbOff.y) or 0.0
+    local oz = dims.max.z + (Config.Lightbar.RoofMarginZ or 0.02) + ((lbOff and lbOff.z) or 0.0)
+
+    if entry and DoesEntityExist(entry.lb) then
+        if entry.ox ~= ox or entry.oy ~= oy or entry.oz ~= oz then
+            AttachEntityToEntity(entry.lb, veh, 0, ox, oy, oz, 0.0, 0.0, 0.0, false, false, false, false, 2, true)
+            entry.ox, entry.oy, entry.oz = ox, oy, oz
+        end
+        return
+    end
+
+    RequestModel(modelHash)
+    local timeout = GetGameTimer() + 1500
+    while not HasModelLoaded(modelHash) and GetGameTimer() < timeout do
+        Wait(10)
+    end
+    if not HasModelLoaded(modelHash) then return end
+
+    local coords = GetEntityCoords(veh)
+    local prop = CreateObject(modelHash, coords.x, coords.y, coords.z + 2.0, false, false, false)
+    SetEntityCollision(prop, false, false)
+    SetEntityCompletelyDisableCollision(prop, true, false)
+    AttachEntityToEntity(prop, veh, 0, ox, oy, oz, 0.0, 0.0, 0.0, false, false, false, false, 2, true)
+    SetModelAsNoLongerNeeded(modelHash)
+
+    attachedProps[veh] = { lb = prop, ox = ox, oy = oy, oz = oz }
+end
+
+local function cleanupProps(validSet)
+    for veh, entry in pairs(attachedProps) do
+        if not validSet[veh] or not DoesEntityExist(veh) then
+            if entry.lb and DoesEntityExist(entry.lb) then
+                DeleteEntity(entry.lb)
+            end
+            attachedProps[veh] = nil
+        end
+    end
+end
+
+-- ============================================================================
+-- オンデマンド描画ループ（対象が0台なら即終了 -> 0.00ms アイドル）
+-- ============================================================================
+
+local function ensureRenderLoop()
+    if renderThreadRunning then return end
+    if #activeVehicles == 0 then return end
+
+    initRuntimeTextures()
+    if not texturesReady then return end
+
+    renderThreadRunning = true
+    CreateThread(function()
+        local cycleMs = math.max(300, tonumber(Config.Lightbar.CycleDurationMs) or 900)
+        local maxDecalDistSq = (tonumber(Config.Performance.MaxDecalDistance) or 45.0) ^ 2
+        local drawLightbarMesh = (Config.Lightbar.Mode ~= 'prop' or not Config.Lightbar.PropModel)
+
+        while #activeVehicles > 0 do
+            local cam = GetFinalRenderedCamCoord()
+            local camX, camY, camZ = cam.x, cam.y, cam.z
+
+            -- カメラ基底ベクトルを1フレーム1回だけ計算（コロナビルボード用）
+            local camRot = GetFinalRenderedCamRot(2)
+            local radX = camRot.x * DEG2RAD
+            local radZ = camRot.z * DEG2RAD
+            local cosX, sinX = math_cos(radX), math_sin(radX)
+            local cosZ, sinZ = math_cos(radZ), math_sin(radZ)
+            local cFx, cFy, cFz = -sinZ * cosX, cosZ * cosX, sinX
+            local cRx, cRy, cRz = cosZ, sinZ, 0.0
+            local cUx, cUy, cUz = sinZ * sinX, -cosZ * sinX, cosX
+
+            -- 正弦波による滑らかなスイープ明滅カーブ（外側と内側でわずかな位相差）
+            local phase = ((GetGameTimer() % cycleMs) / cycleMs) * TWO_PI
+            local wOuter = math_sin(phase)
+            local wInner = math_sin(phase - 0.55)
+            local ro = 0.5 + 0.5 * wOuter; local redOuter  = ro * ro
+            local ri = 0.5 + 0.5 * wInner; local redInner  = ri * ri
+            local bo = 0.5 - 0.5 * wOuter; local blueOuter = bo * bo
+            local bi = 0.5 - 0.5 * wInner; local blueInner = bi * bi
+
+            for i = 1, #activeVehicles do
+                local item = activeVehicles[i]
+                local veh = item.veh
+                if DoesEntityExist(veh) then
+                    local cfg = item.cfg
+                    local lightsOn = item.lightsOn
+                    local onScreen = IsEntityOnScreen(veh)
+
+                    -- 画面外でも近距離でライト点灯中なら反射光のみ更新、それ以外は完全スキップ
+                    if onScreen or (lightsOn and item.distSq < 900.0) then
+                        local dims = getVehicleDims(veh)
+                        local rightV, fwdV, upV, posV = getVehicleBasis(veh)
+                        local rx, ry, rz = rightV.x, rightV.y, rightV.z
+                        local fx, fy, fz = fwdV.x, fwdV.y, fwdV.z
+                        local ux, uy, uz = upV.x, upV.y, upV.z
+                        local px, py, pz = posV.x, posV.y, posV.z
+
+                        renderRoofLightbar(
+                            camX, camY, camZ,
+                            cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz,
+                            rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
+                            dims, cfg.lb, lightsOn, redOuter, redInner, blueOuter, blueInner, onScreen and drawLightbarMesh
+                        )
+
+                        if onScreen and item.distSq <= maxDecalDistSq then
+                            renderPoliceDecals(
+                                camX, camY, camZ,
+                                rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
+                                dims, cfg.dc
+                            )
+                        end
+                    end
+                end
+            end
+
+            Wait(0)
+        end
+
+        renderThreadRunning = false
+    end)
+end
+
+-- ============================================================================
+-- 公開API（スキャナ & プレビュー制御）
+-- ============================================================================
+
+---周囲のPD車両一覧を更新し、サイレン・プロップ・描画スレッドを一括同期する
+function PdRenderer.RefreshPool()
+    local ped = PlayerPedId()
+    local pCoords = GetEntityCoords(ped)
+    local px, py, pz = pCoords.x, pCoords.y, pCoords.z
+
+    local maxRenderDistSq = (tonumber(Config.Performance.MaxRenderDistance) or 75.0) ^ 2
+    local maxSirenDistSq  = (tonumber(Config.Performance.MaxSirenDistance) or 110.0) ^ 2
+    local scanLimitSq     = math.max(maxRenderDistSq, maxSirenDistSq)
+
+    local nextList = {}
+    local validProps = {}
+    local validSirens = {}
+
+    local vehicles = GetGamePool('CVehicle')
+    for i = 1, #vehicles do
+        local veh = vehicles[i]
+        if DoesEntityExist(veh) then
+            local isPreview = (previewVeh ~= 0 and veh == previewVeh and previewCfg ~= nil)
+            local cfg = isPreview and previewCfg or Entity(veh).state.wu_pdveh
+
+            if type(cfg) == 'table' and (cfg.e == true or cfg.enabled == true) then
+                local vPos = GetEntityCoords(veh)
+                local dx, dy, dz = vPos.x - px, vPos.y - py, vPos.z - pz
+                local distSq = dx * dx + dy * dy + dz * dz
+
+                if distSq <= scanLimitSq then
+                    local live = Entity(veh).state.wu_pdveh_live
+                    local lightsOn = (type(live) == 'table' and live.l == true) or (isPreview and previewTestLights)
+                    local sirenOn  = (type(live) == 'table' and live.s == true) or false
+                    local tone     = (type(live) == 'table' and tonumber(live.t)) or 1
+
+                    if distSq <= maxRenderDistSq then
+                        nextList[#nextList + 1] = {
+                            veh = veh,
+                            cfg = cfg,
+                            lightsOn = lightsOn,
+                            distSq = distSq,
+                        }
+                        if Config.Lightbar.Mode == 'prop' and Config.Lightbar.PropModel then
+                            validProps[veh] = true
+                            ensurePropAttached(veh, cfg.lb)
+                        end
+                    end
+
+                    if distSq <= maxSirenDistSq and sirenOn then
+                        validSirens[veh] = true
+                        PdSiren.Sync(veh, true, tone)
+                    end
+                end
+            end
+        end
+    end
+
+    activeVehicles = nextList
+    cleanupProps(validProps)
+    PdSiren.Prune(validSirens)
+
+    if #activeVehicles > 0 then
+        ensureRenderLoop()
+    end
+end
+
+---NUI編集中のローカルリアルタイムプレビューを設定する
+---@param veh number
+---@param cfg table|nil
+---@param testLights boolean
+function PdRenderer.SetPreview(veh, cfg, testLights)
+    previewVeh = veh or 0
+    previewCfg = cfg
+    previewTestLights = testLights == true
+    PdRenderer.RefreshPool()
+end
+
+---リソース停止時の完全クリーンアップ
+function PdRenderer.CleanupAll()
+    activeVehicles = {}
+    previewVeh = 0
+    previewCfg = nil
+    cleanupProps({})
+    PdSiren.StopAll()
+end
