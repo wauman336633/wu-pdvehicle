@@ -467,3 +467,68 @@ body {
 .btn-danger:hover {
     background: rgba(239, 68, 68, 0.32);
 }
+
+/* Role Switcher (Multi-job) */
+.role-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+}
+
+.role-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.65);
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.role-btn:hover {
+    color: var(--text-main);
+    background: var(--surface-2);
+}
+
+.role-btn.active {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 24%, rgba(15, 23, 42, 0.75));
+    color: #fff;
+}
+
+.role-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    flex-shrink: 0;
+}
+
+/* EMS Role Theme Overrides */
+.panel.role-ems {
+    --primary: #dc2626;
+}
+
+.panel.role-ems .led-blue {
+    background: var(--accent);
+}
+
+.panel.role-ems .badge-active {
+    background: rgba(220, 38, 38, 0.25);
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.55);
+}
+
+.panel.role-ems .paint-btn.active {
+    border-color: #ef4444;
+    background: rgba(220, 38, 38, 0.22);
+}
+
+.panel.role-ems .fine-tune summary,
+.panel.role-ems .veh-meta code {
+    color: #fca5a5;
+}

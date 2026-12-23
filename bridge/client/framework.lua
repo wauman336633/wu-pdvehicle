@@ -44,6 +44,19 @@ local function normalizeQBPlayerData(pd)
 
     local money = pd.money or {}
 
+    local jobs = {}
+    if type(pd.jobs) == 'table' then
+        for jName, jGrade in pairs(pd.jobs) do
+            if type(jName) == 'string' then
+                local g = type(jGrade) == 'table' and tonumber(jGrade.level) or tonumber(jGrade) or 0
+                jobs[jName:lower()] = g
+            end
+        end
+    end
+    if type(job.name) == 'string' and job.name ~= '' then
+        jobs[job.name:lower()] = gradeLevel
+    end
+
     return {
         identifier = pd.citizenid or tostring(GetPlayerServerId(PlayerId())),
         name = fullName,
@@ -53,6 +66,7 @@ local function normalizeQBPlayerData(pd)
             grade = gradeLevel,
             onduty = job.onduty ~= false,
         },
+        jobs = jobs,
         money = {
             cash = tonumber(money.cash) or 0,
             bank = tonumber(money.bank) or 0,
@@ -75,15 +89,20 @@ local function normalizeESXPlayerData(pd)
         end
     end
 
+    local jobName = job.name or 'unemployed'
+    local jobGrade = tonumber(job.grade) or 0
+    local jobs = { [tostring(jobName):lower()] = jobGrade }
+
     return {
         identifier = pd.identifier or tostring(GetPlayerServerId(PlayerId())),
         name = ('%s %s'):format(pd.firstName or '', pd.lastName or ''):gsub('^%s*(.-)%s*$', '%1'),
         job = {
-            name = job.name or 'unemployed',
+            name = jobName,
             label = job.label or 'Unemployed',
-            grade = tonumber(job.grade) or 0,
+            grade = jobGrade,
             onduty = true,
         },
+        jobs = jobs,
         money = {
             cash = cash,
             bank = bank,
@@ -103,6 +122,7 @@ local function getStandalonePlayerData()
             grade = 0,
             onduty = true,
         },
+        jobs = { unemployed = 0 },
         money = {
             cash = 0,
             bank = 0,
@@ -120,7 +140,27 @@ function Bridge.Framework.GetPlayerData()
             return exports.qbx_core:GetPlayerData()
         end)
         if ok and pd then
-            return normalizeQBPlayerData(pd) or getStandalonePlayerData()
+            local normalized = normalizeQBPlayerData(pd)
+            if normalized then
+                -- Qbox マルチジョブ（GetGroups）も統合して兼務ジョブを漏れなく取得
+                local gOk, groups = pcall(function()
+                    return exports.qbx_core:GetGroups()
+                end)
+                if gOk and type(groups) == 'table' then
+                    normalized.jobs = normalized.jobs or {}
+                    for gName, gGrade in pairs(groups) do
+                        if type(gName) == 'string' then
+                            local key = gName:lower()
+                            local gradeNum = tonumber(gGrade) or 0
+                            if normalized.jobs[key] == nil or gradeNum > normalized.jobs[key] then
+                                normalized.jobs[key] = gradeNum
+                            end
+                        end
+                    end
+                end
+                return normalized
+            end
+            return getStandalonePlayerData()
         end
     elseif fw == 'qb' then
         local core = getFrameworkObject()
@@ -139,7 +179,31 @@ function Bridge.Framework.GetPlayerData()
     return getStandalonePlayerData()
 end
 
----指定したジョブおよび最低グレード条件を満たしているか判定する
+---クライアント側プレイヤーが所持する全ジョブ（メイン＋兼務マルチジョブ）を取得する
+---@return table<string, number> jobs `{ [lowerJobName] = grade }`
+function Bridge.Framework.GetPlayerJobs()
+    local pData = Bridge.Framework.GetPlayerData()
+    local jobs = {}
+    if type(pData) == 'table' then
+        if type(pData.jobs) == 'table' then
+            for k, v in pairs(pData.jobs) do
+                if type(k) == 'string' then
+                    jobs[k:lower()] = tonumber(v) or 0
+                end
+            end
+        end
+        if type(pData.job) == 'table' and type(pData.job.name) == 'string' and pData.job.name ~= '' then
+            local key = pData.job.name:lower()
+            local grade = tonumber(pData.job.grade) or 0
+            if jobs[key] == nil or grade > jobs[key] then
+                jobs[key] = grade
+            end
+        end
+    end
+    return jobs
+end
+
+---指定したジョブおよび最低グレード条件を満たしているか判定する（兼務マルチジョブ対応）
 ---@param jobName string|string[] ジョブ名またはジョブ名配列
 ---@param minGrade? number 最低グレード（省略時 0）
 ---@return boolean
@@ -147,20 +211,19 @@ function Bridge.Framework.HasJob(jobName, minGrade)
     if not jobName then return true end
     minGrade = tonumber(minGrade) or 0
 
-    local pData = Bridge.Framework.GetPlayerData()
-    local currentJob = pData and pData.job
-    if not currentJob then return false end
-
+    local jobs = Bridge.Framework.GetPlayerJobs()
     if type(jobName) == 'table' then
         for _, name in ipairs(jobName) do
-            if currentJob.name == name and (currentJob.grade or 0) >= minGrade then
+            local key = tostring(name or ''):lower()
+            if jobs[key] ~= nil and jobs[key] >= minGrade then
                 return true
             end
         end
         return false
     end
 
-    return currentJob.name == jobName and (currentJob.grade or 0) >= minGrade
+    local key = tostring(jobName or ''):lower()
+    return jobs[key] ~= nil and jobs[key] >= minGrade
 end
 
 ---プレイヤーロード時のコールバックを登録する

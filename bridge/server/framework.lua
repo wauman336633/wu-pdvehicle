@@ -139,6 +139,35 @@ function Bridge.Framework.GetPlayerInfo(source)
 
         local money = pd.money or {}
 
+        local jobs = {}
+        if type(pd.jobs) == 'table' then
+            for jName, jGrade in pairs(pd.jobs) do
+                if type(jName) == 'string' then
+                    local g = type(jGrade) == 'table' and tonumber(jGrade.level) or tonumber(jGrade) or 0
+                    jobs[jName:lower()] = g
+                end
+            end
+        end
+        if fw == 'qbx' and Bridge.ResourceState('qbx_core') then
+            local gOk, groups = pcall(function()
+                return exports.qbx_core:GetGroups(source)
+            end)
+            if gOk and type(groups) == 'table' then
+                for gName, gGrade in pairs(groups) do
+                    if type(gName) == 'string' then
+                        local key = gName:lower()
+                        local g = tonumber(gGrade) or 0
+                        if jobs[key] == nil or g > jobs[key] then
+                            jobs[key] = g
+                        end
+                    end
+                end
+            end
+        end
+        if type(job.name) == 'string' and job.name ~= '' then
+            jobs[job.name:lower()] = gradeLevel
+        end
+
         return {
             source = source,
             identifier = identifier,
@@ -150,6 +179,7 @@ function Bridge.Framework.GetPlayerInfo(source)
                 gradeName = gradeName,
                 onduty = job.onduty ~= false,
             },
+            jobs = jobs,
             gang = {
                 name = gang.name or 'none',
                 label = gang.label or 'No Gang',
@@ -164,18 +194,22 @@ function Bridge.Framework.GetPlayerInfo(source)
     elseif fw == 'esx' and player then
         local job = (player.getJob and player.getJob()) or player.job or {}
         local name = (player.getName and player.getName()) or GetPlayerName(source) or 'Unknown'
+        local jobName = job.name or 'unemployed'
+        local jobGrade = tonumber(job.grade) or 0
+        local jobs = { [tostring(jobName):lower()] = jobGrade }
 
         return {
             source = source,
             identifier = identifier,
             name = name,
             job = {
-                name = job.name or 'unemployed',
+                name = jobName,
                 label = job.label or 'Unemployed',
-                grade = tonumber(job.grade) or 0,
+                grade = jobGrade,
                 gradeName = tostring(job.grade_label or job.grade_name or ''),
                 onduty = true,
             },
+            jobs = jobs,
             gang = {
                 name = 'none',
                 label = 'No Gang',
@@ -865,10 +899,35 @@ function Bridge.Framework.NormalizePlate(plate)
     return plate:upper():gsub('%s+', '')
 end
 
----プレイヤーが許可ジョブ（および必要に応じ出勤状態）を満たしているか判定する
+---プレイヤーが所持する全ジョブ（メイン＋兼務マルチジョブ）を取得する
 ---@param source number サーバーID
----@param allowedJobs table 例: { police = 0 } または { 'police' }
----@param requireDuty? boolean true の場合 onduty を必須にする
+---@return table<string, number> jobs `{ [lowerJobName] = grade }`, table|nil primaryJob
+function Bridge.Framework.GetPlayerJobs(source)
+    local info = Bridge.Framework.GetPlayerInfo(source)
+    if not info then return {}, nil end
+
+    local jobs = {}
+    if type(info.jobs) == 'table' then
+        for k, v in pairs(info.jobs) do
+            if type(k) == 'string' then
+                jobs[k:lower()] = tonumber(v) or 0
+            end
+        end
+    end
+    if type(info.job) == 'table' and type(info.job.name) == 'string' and info.job.name ~= '' then
+        local key = info.job.name:lower()
+        local grade = tonumber(info.job.grade) or 0
+        if jobs[key] == nil or grade > jobs[key] then
+            jobs[key] = grade
+        end
+    end
+    return jobs, info.job
+end
+
+---プレイヤーが許可ジョブ（および必要に応じ出勤状態）を満たしているか判定する（兼務マルチジョブ対応）
+---@param source number サーバーID
+---@param allowedJobs table 例: { police = 0, ambulance = 0 } または { 'police' }
+---@param requireDuty? boolean true の場合、アクティブジョブが出勤中(onduty)であることを必須にする
 ---@return boolean ok, string? errorKey
 function Bridge.Framework.HasAllowedJob(source, allowedJobs, requireDuty)
     local fw = Bridge.FrameworkName or 'standalone'
@@ -879,38 +938,46 @@ function Bridge.Framework.HasAllowedJob(source, allowedJobs, requireDuty)
         return false, 'error_no_job'
     end
 
-    local info = Bridge.Framework.GetPlayerInfo(source)
-    if not info or not info.job then
+    local jobs, primaryJob = Bridge.Framework.GetPlayerJobs(source)
+    if not primaryJob and not next(jobs) then
         return false, 'error_no_job'
     end
 
-    local jobName = tostring(info.job.name or ''):lower()
-    local grade = tonumber(info.job.grade) or 0
-    local matched = false
+    local matchedAny = false
+    local primaryMatched = false
+    local primaryName = primaryJob and tostring(primaryJob.name or ''):lower() or ''
+    local primaryGrade = primaryJob and (tonumber(primaryJob.grade) or 0) or 0
 
     if type(allowedJobs) == 'table' then
         for k, v in pairs(allowedJobs) do
+            local targetName, minGrade
             if type(k) == 'string' then
-                local minGrade = tonumber(v) or 0
-                if jobName == k:lower() and grade >= minGrade then
-                    matched = true
-                    break
-                end
+                targetName = k:lower()
+                minGrade = tonumber(v) or 0
             elseif type(v) == 'string' then
-                if jobName == v:lower() then
-                    matched = true
-                    break
+                targetName = v:lower()
+                minGrade = 0
+            end
+
+            if targetName then
+                if jobs[targetName] ~= nil and jobs[targetName] >= minGrade then
+                    matchedAny = true
+                end
+                if primaryName == targetName and primaryGrade >= minGrade then
+                    primaryMatched = true
                 end
             end
         end
     end
 
-    if not matched then
+    if not matchedAny then
         return false, 'error_no_job'
     end
 
-    if requireDuty and info.job.onduty == false then
-        return false, 'error_off_duty'
+    if requireDuty then
+        if not primaryMatched or (primaryJob and primaryJob.onduty == false) then
+            return false, 'error_off_duty'
+        end
     end
 
     return true, nil

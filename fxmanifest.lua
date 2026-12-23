@@ -5,8 +5,8 @@ use_experimental_fxv2_oal 'yes'
 
 name 'wu-pdvehicle'
 author 'wu'
-description 'Lightweight Portable Police Civilian Vehicle Conversion Mod (Roof Lightbar, 3D Sirens, POLICE Decals & Garage Persistence)'
-version '1.0.0'
+description 'Lightweight Portable Police & EMS Civilian Vehicle Conversion Mod (Roof Lightbar, 3D Sirens, POLICE/EMS Decals & Garage Persistence)'
+version '1.1.0'
 
 -- Zero External File Dependencies:
 -- Do NOT add '@qb-core/...', '@ox_lib/...', '@oxmysql/...' here.
@@ -46,6 +46,7 @@ files {
     'web/app.js',
     'assets/police_white.png',
     'assets/police_black.png',
+    'assets/ems_red.png',
     'assets/lb_lens.png',
     'assets/lb_glow.png',
 }

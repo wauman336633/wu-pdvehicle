@@ -8,17 +8,17 @@
 </head>
 <body>
     <div id="app" class="panel-wrap hidden" role="dialog" aria-modal="true">
-        <aside class="panel">
+        <aside id="panel-root" class="panel">
             <!-- Header -->
             <header class="panel-header">
                 <div class="header-title-group">
                     <div class="police-bar-indicator">
-                        <span class="led-red"></span>
-                        <span class="led-blue"></span>
+                        <span id="led-left" class="led-red"></span>
+                        <span id="led-right" class="led-blue"></span>
                     </div>
                     <div>
-                        <h1 data-i18n="ui_title">PD車両カスタマイズ</h1>
-                        <p class="subtitle" data-i18n="ui_subtitle">所有一般車両パトカー化システム</p>
+                        <h1 id="ui-title" data-i18n="ui_title">PD車両カスタマイズ</h1>
+                        <p id="ui-subtitle" class="subtitle" data-i18n="ui_subtitle">所有一般車両パトカー化システム</p>
                     </div>
                 </div>
                 <button id="btn-close-x" class="icon-btn" title="Close" aria-label="Close">&times;</button>
@@ -39,6 +39,12 @@
 
             <!-- Scrollable Controls -->
             <div class="panel-body">
+                <!-- 0. Role Switcher (shown automatically when player holds multiple allowed jobs) -->
+                <section id="role-section" class="section hidden">
+                    <div class="section-title" data-i18n="ui_section_role">車両仕様（ジョブ切替）</div>
+                    <div id="role-list" class="role-grid" role="group"></div>
+                </section>
+
                 <!-- 1. Paint Preset -->
                 <section class="section">
                     <div class="section-title" data-i18n="ui_section_paint">車体ペイント</div>
@@ -71,14 +77,11 @@
                     </div>
                 </section>
 
-                <!-- 3. 3D POLICE Decals -->
+                <!-- 3. 3D POLICE / EMS Decals -->
                 <section class="section">
                     <div class="section-head">
-                        <span class="section-title" data-i18n="ui_section_decals">「POLICE」3Dデカール</span>
-                        <div class="segmented" role="group">
-                            <button type="button" class="seg-btn active" data-decal-color="white" data-i18n="ui_color_white">ホワイト</button>
-                            <button type="button" class="seg-btn" data-decal-color="black" data-i18n="ui_color_black">ブラック</button>
-                        </div>
+                        <span id="ui-section-decals" class="section-title" data-i18n="ui_section_decals">「POLICE」3Dデカール</span>
+                        <div id="decal-color-list" class="segmented" role="group"></div>
                     </div>
 
                     <div class="toggle-grid">

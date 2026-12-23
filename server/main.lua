@@ -34,11 +34,130 @@ local function getStorageMode()
     return 'kvp'
 end
 
-local function isValidPaintPreset(id)
+local function normalizeRole(role)
+    local def = Config.GetRoleConfig(role)
+    return (def and def.id) or Config.GetDefaultRoleId()
+end
+
+local function isRoleInList(roleList, roleId)
+    if type(roleList) ~= 'table' or type(roleId) ~= 'string' then return false end
+    for i = 1, #roleList do
+        if roleList[i] == roleId then
+            return true
+        end
+    end
+    return false
+end
+
+---プレイヤーが所持する全ジョブ（メイン＋兼務マルチジョブ）から利用可能なロール一覧を算出
+---@param source number
+---@return string[] availableRoles, string|nil primaryRole
+local function getAllowedRolesForPlayer(source)
+    local allRoles = {}
+    for i = 1, #(Config.Roles or {}) do
+        local r = Config.Roles[i]
+        if r and r.id then
+            allRoles[#allRoles + 1] = r.id
+        end
+    end
+    if #allRoles == 0 then
+        allRoles[1] = Config.GetDefaultRoleId()
+    end
+
+    if Bridge.FrameworkName == 'standalone' then
+        return allRoles, allRoles[1]
+    end
+
+    local jobs, primaryJob = Bridge.Framework.GetPlayerJobs(source)
+    local allowedSet = {}
+
+    for k, v in pairs(Config.AllowedJobs or {}) do
+        local targetName, minGrade
+        if type(k) == 'string' then
+            targetName = k:lower()
+            minGrade = tonumber(v) or 0
+        elseif type(v) == 'string' then
+            targetName = v:lower()
+            minGrade = 0
+        end
+
+        if targetName and jobs[targetName] ~= nil and jobs[targetName] >= minGrade then
+            local mappedRole = normalizeRole(Config.JobRoles and Config.JobRoles[targetName])
+            allowedSet[mappedRole] = true
+        end
+    end
+
+    -- Config.Roles の定義順を保って重複なし配列化
+    local result = {}
+    for i = 1, #allRoles do
+        local rid = allRoles[i]
+        if allowedSet[rid] then
+            result[#result + 1] = rid
+        end
+    end
+
+    -- アクティブジョブに対応するロール（初期選択の優先ヒント）
+    local primaryRole = nil
+    if primaryJob and type(primaryJob.name) == 'string' then
+        local pName = primaryJob.name:lower()
+        local pGrade = tonumber(primaryJob.grade) or 0
+        for k, v in pairs(Config.AllowedJobs or {}) do
+            local targetName = (type(k) == 'string') and k:lower() or ((type(v) == 'string') and v:lower() or nil)
+            local minGrade = (type(k) == 'string') and (tonumber(v) or 0) or 0
+            if targetName == pName and pGrade >= minGrade then
+                local mapped = normalizeRole(Config.JobRoles and Config.JobRoles[pName])
+                if allowedSet[mapped] then
+                    primaryRole = mapped
+                end
+                break
+            end
+        end
+    end
+
+    return result, primaryRole
+end
+
+local function isValidDecalColorForRole(colorId, roleId)
+    local roleDef = Config.GetRoleConfig(roleId)
+    local colors = roleDef and roleDef.decalColors
+    if type(colors) ~= 'table' or #colors == 0 then
+        return colorId == 'white' or colorId == 'black'
+    end
+    for i = 1, #colors do
+        if colors[i].id == colorId then
+            return true
+        end
+    end
+    return false
+end
+
+local function getDefaultDecalColorForRole(roleId)
+    local roleDef = Config.GetRoleConfig(roleId)
+    local colors = roleDef and roleDef.decalColors
+    if type(colors) == 'table' and colors[1] and colors[1].id then
+        return colors[1].id
+    end
+    return (Config.Decals and Config.Decals.DefaultColor) or 'white'
+end
+
+local function isPresetAllowedForRole(preset, role)
+    if type(preset) ~= 'table' then return false end
+    if type(preset.roles) ~= 'table' or #preset.roles == 0 then
+        return true
+    end
+    for i = 1, #preset.roles do
+        if preset.roles[i] == role then
+            return true
+        end
+    end
+    return false
+end
+
+local function isValidPaintPreset(id, role)
     if type(id) ~= 'string' then return false end
     for i = 1, #Config.PaintPresets do
         if Config.PaintPresets[i].id == id then
-            return true
+            return isPresetAllowedForRole(Config.PaintPresets[i], role)
         end
     end
     return false
@@ -69,7 +188,7 @@ local function sanitizeOrigPaint(raw)
     return out
 end
 
-local function sanitizeConfig(raw, existing)
+local function sanitizeConfig(raw, existing, role)
     raw = type(raw) == 'table' and raw or {}
     local lbRaw = type(raw.lb) == 'table' and raw.lb or {}
     local dcRaw = type(raw.dc) == 'table' and raw.dc or {}
@@ -78,14 +197,18 @@ local function sanitizeConfig(raw, existing)
     local dcLim = Config.Decals.Limits
     local dcDef = Config.Decals.Defaults
 
-    local paintId = isValidPaintPreset(raw.paint) and raw.paint or 'original'
-    local decalColor = (dcRaw.color == 'black') and 'black' or 'white'
+    local normalizedRole = normalizeRole(role)
+    local paintId = isValidPaintPreset(raw.paint, normalizedRole) and raw.paint or 'original'
+    local decalColor = isValidDecalColorForRole(dcRaw.color, normalizedRole)
+        and dcRaw.color
+        or getDefaultDecalColorForRole(normalizedRole)
 
-    -- 初回PD化時の元の塗装バックアップを保護（2回目以降の保存で上書きしない）
+    -- 初回PD/EMS化時の元の塗装バックアップを保護（2回目以降の保存で上書きしない）
     local origPaint = (existing and existing.origPaint) or sanitizeOrigPaint(raw.origPaint)
 
     return {
         enabled = true,
+        role = normalizedRole,
         paint = paintId,
         origPaint = origPaint,
         lb = {
@@ -116,6 +239,7 @@ local function buildStatePayload(record)
     if not record or not record.enabled then return nil end
     return {
         e = true,
+        role = normalizeRole(record.role),
         paint = record.paint,
         lb = record.lb,
         dc = record.dc,
@@ -339,14 +463,34 @@ Bridge.Callback.Register('wu-pdvehicle:openPanel', function(source, netId)
         return { ok = false, error = 'error_not_owned' }
     end
 
+    local availableRoles, primaryRole = getAllowedRolesForPlayer(source)
+    if #availableRoles == 0 then
+        return { ok = false, error = 'error_no_job' }
+    end
+
     local record = pdCache[plate]
+    local recordRole = record and normalizeRole(record.role) or nil
+
+    -- 初期ロール優先順: 1. 車両の既存保存ロール(権限内) -> 2. 現在のアクティブジョブ -> 3. 先頭許可ロール
+    local activeRole
+    if recordRole and isRoleInList(availableRoles, recordRole) then
+        activeRole = recordRole
+    elseif primaryRole and isRoleInList(availableRoles, primaryRole) then
+        activeRole = primaryRole
+    else
+        activeRole = availableRoles[1]
+    end
+
     return {
         ok = true,
         plate = plate,
+        role = activeRole,
+        availableRoles = availableRoles,
         hasRecord = record ~= nil,
         origPaint = record and record.origPaint or nil,
         record = record and {
             enabled = true,
+            role = recordRole,
             paint = record.paint,
             lb = record.lb,
             dc = record.dc,
@@ -402,7 +546,22 @@ Bridge.Callback.Register('wu-pdvehicle:saveConfig', function(source, netId, rawD
         end
     end
 
-    local record = sanitizeConfig(rawData, existing)
+    local availableRoles, primaryRole = getAllowedRolesForPlayer(source)
+    if #availableRoles == 0 then
+        return { ok = false, error = 'error_no_job' }
+    end
+
+    local requestedRole = type(rawData) == 'table' and rawData.role or nil
+    local role
+    if requestedRole and isRoleInList(availableRoles, requestedRole) then
+        role = requestedRole
+    elseif primaryRole and isRoleInList(availableRoles, primaryRole) then
+        role = primaryRole
+    else
+        role = availableRoles[1]
+    end
+
+    local record = sanitizeConfig(rawData, existing, role)
     record.plate = plate
     record.owner = (existing and existing.owner ~= '' and existing.owner) or ownerId
 
@@ -417,12 +576,13 @@ Bridge.Callback.Register('wu-pdvehicle:saveConfig', function(source, netId, rawD
         pcall(Hooks.OnVehicleUpdated, source, 'save', plate, record)
     end
     if Hooks and Hooks.SendLog then
-        pcall(Hooks.SendLog, source, 'PD Vehicle Saved', ('Plate: `%s` | Paint: `%s`'):format(plate, record.paint))
+        pcall(Hooks.SendLog, source, ('Job Vehicle Saved (%s)'):format(record.role:upper()), ('Role: `%s` | Plate: `%s` | Paint: `%s`'):format(record.role, plate, record.paint))
     end
 
     return {
         ok = true,
         plate = plate,
+        role = record.role,
         record = buildStatePayload(record),
     }
 end)
@@ -458,6 +618,7 @@ Bridge.Callback.Register('wu-pdvehicle:disableConfig', function(source, netId)
 
     local existing = pdCache[plate]
     local origPaint = existing and existing.origPaint or nil
+    local removedRole = normalizeRole(existing and existing.role)
 
     pdCache[plate] = nil
     deleteRecord(plate)
@@ -467,11 +628,12 @@ Bridge.Callback.Register('wu-pdvehicle:disableConfig', function(source, netId)
         pcall(Hooks.OnVehicleUpdated, source, 'disable', plate, nil)
     end
     if Hooks and Hooks.SendLog then
-        pcall(Hooks.SendLog, source, 'PD Vehicle Disabled', ('Plate: `%s`'):format(plate))
+        pcall(Hooks.SendLog, source, ('Job Vehicle Disabled (%s)'):format(removedRole:upper()), ('Role: `%s` | Plate: `%s`'):format(removedRole, plate))
     end
 
     return {
         ok = true,
+        role = removedRole,
         origPaint = origPaint,
     }
 end)

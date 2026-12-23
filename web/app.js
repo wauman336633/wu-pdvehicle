@@ -3,6 +3,8 @@
 
     const state = {
         open: false,
+        role: 'police',
+        roles: [],
         config: null,
         testLights: false,
         hasRecord: false,
@@ -66,6 +68,141 @@
                 el.textContent = state.locales[key];
             }
         });
+    }
+
+    function getActiveRoleMeta() {
+        return state.roles.find((r) => r.id === state.role) || state.roles[0] || null;
+    }
+
+    function renderRoleSwitcher() {
+        const section = $('role-section');
+        const container = $('role-list');
+        if (!section || !container) return;
+
+        container.innerHTML = '';
+        if (!state.roles || state.roles.length <= 1) {
+            section.classList.add('hidden');
+            return;
+        }
+
+        section.classList.remove('hidden');
+        state.roles.forEach((r) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'role-btn' + (r.id === state.role ? ' active' : '');
+            btn.dataset.roleId = r.id;
+
+            const dot = document.createElement('span');
+            dot.className = 'role-dot';
+            dot.style.background = r.themePrimary || 'var(--primary)';
+
+            const lbl = document.createElement('span');
+            lbl.textContent = r.label || r.id;
+
+            btn.appendChild(dot);
+            btn.appendChild(lbl);
+
+            btn.addEventListener('click', () => {
+                if (state.role === r.id) return;
+                switchRole(r.id);
+            });
+            container.appendChild(btn);
+        });
+    }
+
+    function renderDecalColors(colors) {
+        const container = $('decal-color-list');
+        if (!container) return;
+        container.innerHTML = '';
+
+        (colors || []).forEach((c) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'seg-btn' + (state.config && state.config.dc.color === c.id ? ' active' : '');
+            btn.dataset.decalColor = c.id;
+            btn.textContent = c.label || c.id;
+
+            btn.addEventListener('click', () => {
+                if (!state.config) return;
+                state.config.dc.color = c.id;
+                container.querySelectorAll('.seg-btn').forEach((b) => {
+                    b.classList.toggle('active', b.dataset.decalColor === c.id);
+                });
+                schedulePreview();
+            });
+            container.appendChild(btn);
+        });
+    }
+
+    function applyRoleUI() {
+        const roleMeta = getActiveRoleMeta();
+        if (!roleMeta) return;
+
+        const panel = $('panel-root');
+        if (panel) {
+            panel.classList.toggle('role-ems', roleMeta.id === 'ems');
+            if (roleMeta.themePrimary) {
+                panel.style.setProperty('--primary', roleMeta.themePrimary);
+            }
+        }
+
+        const ledLeft = $('led-left');
+        const ledRight = $('led-right');
+        if (ledLeft && roleMeta.ledLeft) ledLeft.style.background = roleMeta.ledLeft;
+        if (ledRight && roleMeta.ledRight) ledRight.style.background = roleMeta.ledRight;
+
+        const titleEl = $('ui-title');
+        if (titleEl && roleMeta.title) titleEl.textContent = roleMeta.title;
+
+        const subtitleEl = $('ui-subtitle');
+        if (subtitleEl && roleMeta.subtitle) subtitleEl.textContent = roleMeta.subtitle;
+
+        const decalsEl = $('ui-section-decals');
+        if (decalsEl && roleMeta.decalSection) decalsEl.textContent = roleMeta.decalSection;
+
+        const disableEl = $('btn-disable');
+        if (disableEl && roleMeta.disableBtn) disableEl.textContent = roleMeta.disableBtn;
+
+        const badge = $('status-badge');
+        if (badge) {
+            badge.classList.toggle('badge-active', state.hasRecord);
+            badge.classList.toggle('badge-inactive', !state.hasRecord);
+            badge.textContent = state.hasRecord
+                ? (roleMeta.badgeActive || t('ui_badge_active'))
+                : t('ui_badge_inactive');
+        }
+
+        const roleList = $('role-list');
+        if (roleList) {
+            roleList.querySelectorAll('.role-btn').forEach((b) => {
+                b.classList.toggle('active', b.dataset.roleId === roleMeta.id);
+            });
+        }
+
+        renderPaintPresets(roleMeta.paintPresets || []);
+        renderDecalColors(roleMeta.decalColors || []);
+    }
+
+    function switchRole(nextRoleId) {
+        if (!state.config) return;
+        const nextMeta = state.roles.find((r) => r.id === nextRoleId);
+        if (!nextMeta) return;
+
+        state.role = nextMeta.id;
+        state.config.role = nextMeta.id;
+
+        const validColors = (nextMeta.decalColors || []).map((c) => c.id);
+        if (validColors.length > 0 && !validColors.includes(state.config.dc.color)) {
+            state.config.dc.color = validColors[0];
+        }
+
+        const validPaints = (nextMeta.paintPresets || []).map((p) => p.id);
+        if (validPaints.length > 0 && !validPaints.includes(state.config.paint)) {
+            state.config.paint = validPaints.includes('original') ? 'original' : validPaints[0];
+        }
+
+        applyRoleUI();
+        schedulePreview();
     }
 
     let previewRaf = 0;
@@ -163,18 +300,6 @@
             });
         });
 
-        document.querySelectorAll('[data-decal-color]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                if (!state.config) return;
-                const color = btn.dataset.decalColor;
-                state.config.dc.color = color;
-                document.querySelectorAll('[data-decal-color]').forEach((b) => {
-                    b.classList.toggle('active', b.dataset.decalColor === color);
-                });
-                schedulePreview();
-            });
-        });
-
         $('btn-test-lights').addEventListener('click', () => {
             state.testLights = !state.testLights;
             $('btn-test-lights').classList.toggle('active', state.testLights);
@@ -223,6 +348,8 @@
 
         if (msg.action === 'open') {
             state.open = true;
+            state.roles = Array.isArray(msg.roles) ? msg.roles : [];
+            state.role = msg.role || (state.roles[0] && state.roles[0].id) || 'police';
             state.config = msg.config;
             state.testLights = false;
             state.hasRecord = Boolean(msg.vehicle && msg.vehicle.hasRecord);
@@ -232,20 +359,16 @@
 
             $('veh-model').textContent = (msg.vehicle && msg.vehicle.model) || '-';
             $('veh-plate').textContent = (msg.vehicle && msg.vehicle.plate) || '--------';
-
-            const badge = $('status-badge');
-            badge.classList.toggle('badge-active', state.hasRecord);
-            badge.classList.toggle('badge-inactive', !state.hasRecord);
-            badge.textContent = state.hasRecord ? t('ui_badge_active') : t('ui_badge_inactive');
-
             $('btn-disable').classList.toggle('hidden', !state.hasRecord);
 
-            renderPaintPresets(msg.paintPresets);
+            renderRoleSwitcher();
+            applyRoleUI();
             syncControlsFromConfig(msg.limits);
 
             $('app').classList.remove('hidden');
         } else if (msg.action === 'close') {
             state.open = false;
+            state.roles = [];
             state.config = null;
             state.testLights = false;
             $('app').classList.add('hidden');

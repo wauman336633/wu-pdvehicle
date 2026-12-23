@@ -1,6 +1,6 @@
-# wu-pdvehicle — Portable Police Civilian Vehicle Conversion for FiveM
+# wu-pdvehicle — Portable Police & EMS Civilian Vehicle Conversion for FiveM
 
-所有している一般車両をコマンドひとつで警察（PD）仕様に変換し、ガレージ収納・再出庫やサーバー再起動後も設定を維持できる、**超軽量・ポータブル・マルチフレームワーク対応**の FiveM Mod です。
+所有している一般車両をコマンドひとつで警察（PD）・救急（EMS）仕様に変換し、ガレージ収納・再出庫やサーバー再起動後も設定を維持できる、**超軽量・ポータブル・マルチフレームワーク対応**の FiveM Mod です。
 
 **特定フレームワークへの外部ファイル依存が一切ない単体完結型（Portable Multi-Framework Architecture）**のため、**Qbox / QBCore / ESX / Standalone** のどの環境でも `resources/` にフォルダを配置するだけでそのまま動作します。
 
@@ -21,11 +21,11 @@
    - `R`：サイレントーン切替（Wail / Yelp / Priority）
    - `RegisterKeyMapping` 採用のため、プレイヤーごとに GTA V 設定から自由にキー変更可能。
    - 降車時の一時停止＆再乗車時の自動復帰（`PauseOnExit`）に対応。
-4. **3D「POLICE」デカール（透過 PNG 差し替え対応）**
-   - 白・黒の透過 PNG デカールを同梱（`assets/police_white.png`, `assets/police_black.png`）。
+4. **3D「POLICE / EMS」デカール（透過 PNG 差し替え対応）**
+   - 警察（PD）向けに白・黒の `POLICE` 透過 PNG（`assets/police_white.png`, `assets/police_black.png`）、救急（EMS）向けに赤文字・白縁取りの `EMS` 透過 PNG（`assets/ems_red.png`）を同梱。
    - **左ドア / 右ドア / ボンネット / リア** を個別に ON/OFF・サイズ・位置微調整可能。
 5. **ペイントプリセット & 元色完全復元**
-   - `元の色を維持` / `白黒パンダ` / `マットブラック` の 3 種を用意。PD 仕様を解除すると本来の塗装へ自動復元します。
+   - PD 向けに `元の色を維持` / `白黒パンダ` / `マットブラック`、EMS 向けに `元の色を維持` / `救急ホワイト` / `レスキューレッド` を用意。仕様解除時は本来の塗装へ自動復元します。
    - ナンバープレートは一切変更しないため、ガレージや鍵システムと競合しません。
 
 ---
@@ -59,11 +59,12 @@
 
 ## 使い方 (Usage)
 
-1. 自分が所有している一般車両の運転席に乗ります（警察ジョブ）。
-2. チャットで **`/pdcar`** を実行します。
-3. 右側のコンパクトパネルでペイント・屋根パトランプ位置・「POLICE」デカール（部位 ON/OFF・色・サイズ・位置）をリアルタイムプレビューしながら調整し、「保存して適用」を押します。
-4. 運転席から **`Q`** でパトランプ・サイレンを切り替え、**`R`** でサイレントーンを切り替えます。
-5. ガレージに収納して再出庫しても、サーバー再起動後も自動で復元されます。
+1. 自分が所有している一般車両の運転席に乗ります（警察 `police` または救急 `ambulance` / `ems` などの対象ジョブ。兼務マルチジョブにも対応）。
+2. チャットで共通コマンド **`/jobcar`** を実行します。
+3. 複数ジョブを兼務している場合（例: PD と EMS を兼務）は、パネル上部の **「車両仕様（ジョブ切替）」** から仕様を自由に切り替えて設定できます。
+4. 右側のコンパクトパネルでペイント・屋根パトランプ位置・3D デカール（部位 ON/OFF・色・サイズ・位置）をリアルタイムプレビューしながら調整し、「保存して適用」を押します。
+5. 運転席から **`Q`** でパトランプ・サイレンを切り替え、**`R`** でサイレントーンを切り替えます。
+6. ガレージに収納して再出庫しても、サーバー再起動後も自動で復元されます。
 
 ---
 
@@ -77,9 +78,11 @@ Config.Framework = 'auto' -- 'auto' | 'qb' | 'qbx' | 'esx' | 'standalone'
 Config.UI        = 'auto' -- 'auto' | 'ox' | 'qb' | 'native'
 Config.Storage   = 'auto' -- 'auto' | 'mysql' | 'kvp'
 
--- コマンド・権限・使用条件
-Config.Command      = 'pdcar'
-Config.AllowedJobs  = { police = 0 } -- 例: { police = 0, bcso = 0 }
+-- コマンド・権限・ロール定義
+Config.Command        = 'jobcar'
+Config.CommandAliases = {}
+Config.AllowedJobs    = { police = 0, ambulance = 0, ems = 0 }
+Config.JobRoles       = { police = 'police', bcso = 'police', sasp = 'police', ambulance = 'ems', ems = 'ems' }
 Config.RequireDuty  = false          -- true: 出勤中のみ許可
 Config.RequireOwned = true           -- true: 自分の所有車両のみ許可
 Config.RequireZones = false          -- true: Config.Zones 内のみ許可

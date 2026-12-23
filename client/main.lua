@@ -7,6 +7,8 @@ local editingVeh = 0
 local editingPreOpenPaint = nil -- キャンセル時に開く直前へ戻すための塗装
 local editingOrigPaint = nil    -- 初回PD化前の本来の塗装（original選択・解除時の復元先）
 local editingDraft = nil
+local editingRole = Config.GetDefaultRoleId()
+local editingAvailableRoles = {}
 local editingTestLights = false
 
 local syncedNetIds = {} -- サーバーへの重複sync問い合わせ防止キャッシュ
@@ -83,14 +85,62 @@ end
 -- デフォルトドラフト生成 & 権限チェック
 -- ============================================================================
 
-local function buildDefaultConfig()
+local function isPresetAllowedForRole(preset, role)
+    if type(preset) ~= 'table' then return false end
+    if type(preset.roles) ~= 'table' or #preset.roles == 0 then
+        return true
+    end
+    for i = 1, #preset.roles do
+        if preset.roles[i] == role then
+            return true
+        end
+    end
+    return false
+end
+
+local function isRoleInList(roleList, roleId)
+    if type(roleList) ~= 'table' or type(roleId) ~= 'string' then return false end
+    for i = 1, #roleList do
+        if roleList[i] == roleId then
+            return true
+        end
+    end
+    return false
+end
+
+local function getDefaultDecalColorForRole(roleId)
+    local roleDef = Config.GetRoleConfig(roleId)
+    if roleDef and type(roleDef.decalColors) == 'table' and roleDef.decalColors[1] and roleDef.decalColors[1].id then
+        return roleDef.decalColors[1].id
+    end
+    return (Config.Decals and Config.Decals.DefaultColor) or 'white'
+end
+
+local function isValidDecalColorForRole(colorId, roleId)
+    local roleDef = Config.GetRoleConfig(roleId)
+    local colors = roleDef and roleDef.decalColors
+    if type(colors) ~= 'table' or #colors == 0 then
+        return colorId == 'white' or colorId == 'black'
+    end
+    for i = 1, #colors do
+        if colors[i].id == colorId then
+            return true
+        end
+    end
+    return false
+end
+
+local function buildDefaultConfig(role)
     local d = Config.Decals.Defaults or {}
+    local roleDef = Config.GetRoleConfig(role)
+    local normalizedRole = (roleDef and roleDef.id) or Config.GetDefaultRoleId()
     return {
         enabled = true,
+        role = normalizedRole,
         paint = 'original',
         lb = { x = 0.0, y = 0.0, z = 0.0 },
         dc = {
-            color   = Config.Decals.DefaultColor or 'white',
+            color   = getDefaultDecalColorForRole(normalizedRole),
             scale   = d.scale or 1.0,
             ld      = d.ld ~= false,
             rd      = d.rd ~= false,
@@ -104,6 +154,47 @@ local function buildDefaultConfig()
             rearZ   = 0.0,
             rearOut = 0.0,
         },
+    }
+end
+
+local function buildRolePayload(roleId)
+    local roleDef = Config.GetRoleConfig(roleId)
+    if not roleDef then return nil end
+
+    local paintPresets = {}
+    for i = 1, #Config.PaintPresets do
+        local p = Config.PaintPresets[i]
+        if isPresetAllowedForRole(p, roleDef.id) then
+            paintPresets[#paintPresets + 1] = {
+                id = p.id,
+                label = L(p.labelKey),
+                desc = L(p.descKey),
+            }
+        end
+    end
+
+    local decalColors = {}
+    for i = 1, #(roleDef.decalColors or {}) do
+        local c = roleDef.decalColors[i]
+        decalColors[#decalColors + 1] = {
+            id = c.id,
+            label = L(c.labelKey),
+        }
+    end
+
+    return {
+        id = roleDef.id,
+        label = L(roleDef.labelKey),
+        title = L(roleDef.titleKey),
+        subtitle = L(roleDef.subtitleKey),
+        badgeActive = L(roleDef.badgeActiveKey),
+        decalSection = L(roleDef.decalSectionKey),
+        disableBtn = L(roleDef.disableBtnKey),
+        themePrimary = roleDef.themePrimary or (Config.UITheme and Config.UITheme.primaryColor) or '#2563eb',
+        ledLeft = roleDef.ledLeft or '#ef4444',
+        ledRight = roleDef.ledRight or '#2563eb',
+        decalColors = decalColors,
+        paintPresets = paintPresets,
     }
 end
 
@@ -122,29 +213,41 @@ local function clientHasAllowedJob(requireDuty)
     end
 
     local pd = Bridge.Framework.GetPlayerData()
-    local job = pd and pd.job
-    if not job then return false end
+    local primaryJob = pd and pd.job
+    local jobs = Bridge.Framework.GetPlayerJobs()
+    if not primaryJob and not next(jobs) then return false end
 
-    local currentName = tostring(job.name or ''):lower()
-    local currentGrade = tonumber(job.grade) or 0
-    local matched = false
+    local matchedAny = false
+    local primaryMatched = false
+    local primaryName = primaryJob and tostring(primaryJob.name or ''):lower() or ''
+    local primaryGrade = primaryJob and (tonumber(primaryJob.grade) or 0) or 0
 
     for k, v in pairs(Config.AllowedJobs or {}) do
+        local targetName, minGrade
         if type(k) == 'string' then
-            if currentName == k:lower() and currentGrade >= (tonumber(v) or 0) then
-                matched = true
-                break
-            end
+            targetName = k:lower()
+            minGrade = tonumber(v) or 0
         elseif type(v) == 'string' then
-            if currentName == v:lower() then
-                matched = true
-                break
+            targetName = v:lower()
+            minGrade = 0
+        end
+
+        if targetName then
+            if jobs[targetName] ~= nil and jobs[targetName] >= minGrade then
+                matchedAny = true
+            end
+            if primaryName == targetName and primaryGrade >= minGrade then
+                primaryMatched = true
             end
         end
     end
 
-    if not matched then return false end
-    if requireDuty and job.onduty == false then return false end
+    if not matchedAny then return false end
+    if requireDuty then
+        if not primaryMatched or (primaryJob and primaryJob.onduty == false) then
+            return false
+        end
+    end
     return true
 end
 
@@ -168,6 +271,8 @@ local function closePanel(revertPreview)
     editingPreOpenPaint = nil
     editingOrigPaint = nil
     editingDraft = nil
+    editingRole = Config.GetDefaultRoleId()
+    editingAvailableRoles = {}
     editingTestLights = false
     PdRenderer.SetPreview(0, nil, false)
 
@@ -214,14 +319,50 @@ local function openPanel()
         return
     end
 
+    local availableIds = (type(res.availableRoles) == 'table' and #res.availableRoles > 0)
+        and res.availableRoles
+        or { (Config.GetRoleConfig(res.role) or {}).id or Config.GetDefaultRoleId() }
+    local role = isRoleInList(availableIds, res.role) and res.role or availableIds[1]
+
     editingVeh = veh
     editingPreOpenPaint = captureVehiclePaint(veh)
     editingOrigPaint = res.origPaint or editingPreOpenPaint
+    editingRole = role
+    editingAvailableRoles = availableIds
     editingTestLights = false
 
-    local draft = res.record and cloneTable(res.record) or buildDefaultConfig()
+    local draft = res.record and cloneTable(res.record) or buildDefaultConfig(role)
     draft.enabled = true
-    editingDraft = draft
+    draft.role = role
+    draft.dc = draft.dc or {}
+    if not isValidDecalColorForRole(draft.dc.color, role) then
+        draft.dc.color = getDefaultDecalColorForRole(role)
+    end
+
+    local rolesPayload = {}
+    local activeRolePayload = nil
+    for i = 1, #availableIds do
+        local rp = buildRolePayload(availableIds[i])
+        if rp then
+            rolesPayload[#rolesPayload + 1] = rp
+            if rp.id == role then
+                activeRolePayload = rp
+            end
+        end
+    end
+
+    local paintAllowed = false
+    if activeRolePayload then
+        for i = 1, #activeRolePayload.paintPresets do
+            if activeRolePayload.paintPresets[i].id == draft.paint then
+                paintAllowed = true
+                break
+            end
+        end
+    end
+    if not paintAllowed then
+        draft.paint = 'original'
+    end
 
     local modelHash = GetEntityModel(veh)
     local displayName = GetLabelText(GetDisplayNameFromVehicleModel(modelHash))
@@ -229,15 +370,7 @@ local function openPanel()
         displayName = GetDisplayNameFromVehicleModel(modelHash) or 'Vehicle'
     end
 
-    local paintPresetsPayload = {}
-    for i = 1, #Config.PaintPresets do
-        local p = Config.PaintPresets[i]
-        paintPresetsPayload[#paintPresetsPayload + 1] = {
-            id = p.id,
-            label = L(p.labelKey),
-            desc = L(p.descKey),
-        }
-    end
+    editingDraft = draft
 
     uiOpen = true
     SetNuiFocus(true, true)
@@ -248,6 +381,8 @@ local function openPanel()
 
     SendNUIMessage({
         action = 'open',
+        role = role,
+        roles = rolesPayload,
         theme = Config.UITheme,
         locales = GetLocaleTable(),
         vehicle = {
@@ -256,7 +391,6 @@ local function openPanel()
             hasRecord = res.hasRecord == true,
         },
         config = editingDraft,
-        paintPresets = paintPresetsPayload,
         limits = {
             lb = Config.Lightbar.OffsetLimits,
             dc = Config.Decals.Limits,
@@ -283,6 +417,11 @@ RegisterNUICallback('preview', function(data, cb)
         if type(data.config) == 'table' then
             editingDraft = data.config
             editingDraft.enabled = true
+            if type(editingDraft.role) == 'string' and isRoleInList(editingAvailableRoles, editingDraft.role) then
+                editingRole = editingDraft.role
+            else
+                editingDraft.role = editingRole
+            end
             applyPaintPreset(editingVeh, editingDraft.paint, editingOrigPaint)
         end
         if data.testLights ~= nil then
@@ -300,6 +439,11 @@ RegisterNUICallback('save', function(data, cb)
     end
 
     local payload = (type(data) == 'table' and type(data.config) == 'table') and data.config or editingDraft
+    if type(payload.role) == 'string' and isRoleInList(editingAvailableRoles, payload.role) then
+        editingRole = payload.role
+    else
+        payload.role = editingRole
+    end
     payload.origPaint = editingOrigPaint
 
     local veh = editingVeh
@@ -313,9 +457,11 @@ RegisterNUICallback('save', function(data, cb)
         return
     end
 
+    local savedRoleDef = Config.GetRoleConfig(res.role or editingRole)
+    local notifyKey = (savedRoleDef and savedRoleDef.notifySavedKey) or 'notify_saved'
     applyPaintPreset(veh, payload.paint, editingOrigPaint)
     paintAppliedNet[netId] = payload.paint
-    Bridge.UI.Notify(L('notify_saved'), 'success')
+    Bridge.UI.Notify(L(notifyKey), 'success')
     closePanel(false)
     PdRenderer.RefreshPool()
     cb({ ok = true })
@@ -345,7 +491,9 @@ RegisterNUICallback('disable', function(_, cb)
     end
     paintAppliedNet[netId] = nil
 
-    Bridge.UI.Notify(L('notify_disabled'), 'inform')
+    local removedRoleDef = Config.GetRoleConfig(res.role or editingRole)
+    local notifyKey = (removedRoleDef and removedRoleDef.notifyDisabledKey) or 'notify_disabled'
+    Bridge.UI.Notify(L(notifyKey), 'inform')
     closePanel(false)
     PdRenderer.RefreshPool()
     cb({ ok = true })
@@ -355,12 +503,30 @@ end)
 -- コマンド & RegisterKeyMapping（パトランプ / サイレン / トーン）
 -- ============================================================================
 
-RegisterCommand(Config.Command or 'pdcar', function()
-    openPanel()
-end, false)
+local registeredCommands = {}
+
+local function registerPanelCommand(cmdName)
+    if type(cmdName) ~= 'string' or cmdName == '' then return end
+    local key = cmdName:lower()
+    if registeredCommands[key] then return end
+    registeredCommands[key] = true
+
+    RegisterCommand(cmdName, function()
+        openPanel()
+    end, false)
+end
+
+registerPanelCommand(Config.Command or 'jobcar')
+if type(Config.CommandAliases) == 'table' then
+    for i = 1, #Config.CommandAliases do
+        registerPanelCommand(Config.CommandAliases[i])
+    end
+end
 
 CreateThread(function()
-    TriggerEvent('chat:addSuggestion', '/' .. (Config.Command or 'pdcar'), L('cmd_description'))
+    for cmdName, _ in pairs(registeredCommands) do
+        TriggerEvent('chat:addSuggestion', '/' .. cmdName, L('cmd_description'))
+    end
 end)
 
 local function handleEmergencyControl(action, controlType)

@@ -18,14 +18,75 @@ Config.UI = 'auto'
 Config.Storage = 'auto'
 
 -- ============================================================================
--- 3. コマンド・権限・使用条件
+-- 3. コマンド・権限・ロール（車両仕様）定義
 -- ============================================================================
--- PD車両カスタマイズパネルを開くコマンド名
-Config.Command = 'pdcar'
+-- 共通コマンド名（PD・EMS・その他追加ジョブすべてこの1コマンドで開けます）
+Config.Command = 'jobcar'
+-- 必要に応じて追加エイリアスを指定可能（例: { 'pdcar', 'emscar' }）
+Config.CommandAliases = {}
 
--- 利用可能なジョブと最低グレード（例: { police = 0, bcso = 0 }）
+-- 利用可能なジョブと最低グレード（兼務マルチジョブも自動判定されます）
 Config.AllowedJobs = {
     police = 0,
+    ambulance = 0,
+    ems = 0,
+}
+
+-- ジョブ名 -> 車両仕様ロールID のマッピング
+-- 新しいジョブを追加する場合は、ここ＋Config.AllowedJobs＋下の Config.Roles に追記するだけです
+Config.JobRoles = {
+    police    = 'police',
+    bcso      = 'police',
+    sasp      = 'police',
+    ambulance = 'ems',
+    ems       = 'ems',
+}
+
+-- 車両仕様ロール定義（配列順が兼務プレイヤーのUI切替ボタン順になります）
+Config.Roles = {
+    {
+        id                = 'police',
+        labelKey          = 'role_police',
+        titleKey          = 'ui_title',
+        subtitleKey       = 'ui_subtitle',
+        badgeActiveKey    = 'ui_badge_active',
+        decalSectionKey   = 'ui_section_decals',
+        disableBtnKey     = 'ui_btn_disable',
+        notifySavedKey    = 'notify_saved',
+        notifyDisabledKey = 'notify_disabled',
+        themePrimary      = '#2563eb',
+        ledLeft           = '#ef4444',
+        ledRight          = '#2563eb',
+        decalColors       = {
+            { id = 'white', labelKey = 'ui_color_white', texture = 'assets/police_white.png' },
+            { id = 'black', labelKey = 'ui_color_black', texture = 'assets/police_black.png' },
+        },
+        lightbar = {
+            left  = { off = { 115, 28, 34 },  on = { 255, 52, 64 },   light = { 255, 24, 34 },  glow = { 255, 32, 42 },  core = { 255, 225, 225 } },
+            right = { off = { 26, 58, 120 },  on = { 52, 158, 255 },  light = { 24, 118, 255 }, glow = { 28, 125, 255 }, core = { 215, 240, 255 } },
+        },
+    },
+    {
+        id                = 'ems',
+        labelKey          = 'role_ems',
+        titleKey          = 'ui_title_ems',
+        subtitleKey       = 'ui_subtitle_ems',
+        badgeActiveKey    = 'ui_badge_active_ems',
+        decalSectionKey   = 'ui_section_decals_ems',
+        disableBtnKey     = 'ui_btn_disable_ems',
+        notifySavedKey    = 'notify_saved_ems',
+        notifyDisabledKey = 'notify_disabled_ems',
+        themePrimary      = '#dc2626',
+        ledLeft           = '#ef4444',
+        ledRight          = '#ef4444',
+        decalColors       = {
+            { id = 'ems_red', labelKey = 'ui_color_ems_red', texture = 'assets/ems_red.png' },
+        },
+        lightbar = {
+            left  = { off = { 115, 28, 34 },  on = { 255, 52, 64 },   light = { 255, 24, 34 },  glow = { 255, 32, 42 },  core = { 255, 225, 225 } },
+            right = { off = { 115, 28, 34 },  on = { 255, 52, 64 },   light = { 255, 24, 34 },  glow = { 255, 32, 42 },  core = { 255, 225, 225 } },
+        },
+    },
 }
 
 -- 出勤中（OnDuty）のみ許可するか（false = オフデューティでも利用可能）
@@ -79,7 +140,8 @@ Config.Sirens = {
 }
 
 -- ============================================================================
--- 5. 車体ペイントプリセット（PD化解除時は自動で元の塗装へ復元します）
+-- 5. 車体ペイントプリセット（PD/EMS化解除時は自動で元の塗装へ復元します）
+--    roles を省略したプリセットは全ロール共通で表示されます
 -- ============================================================================
 Config.PaintPresets = {
     {
@@ -89,6 +151,7 @@ Config.PaintPresets = {
     },
     {
         id = 'panda',
+        roles = { 'police' },
         labelKey = 'paint_panda',
         descKey = 'paint_panda_desc',
         primary = 0,       -- Metallic Black
@@ -97,10 +160,29 @@ Config.PaintPresets = {
     },
     {
         id = 'matte_black',
+        roles = { 'police' },
         labelKey = 'paint_matte_black',
         descKey = 'paint_matte_black_desc',
         primary = 12,      -- Matte Black
         secondary = 12,    -- Matte Black
+        pearlescent = 0,
+    },
+    {
+        id = 'ems_white',
+        roles = { 'ems' },
+        labelKey = 'paint_ems_white',
+        descKey = 'paint_ems_white_desc',
+        primary = 111,     -- Ice White
+        secondary = 28,    -- Torino Red
+        pearlescent = 0,
+    },
+    {
+        id = 'ems_red',
+        roles = { 'ems' },
+        labelKey = 'paint_ems_red',
+        descKey = 'paint_ems_red_desc',
+        primary = 28,      -- Torino Red
+        secondary = 111,   -- Ice White
         pearlescent = 0,
     },
 }
@@ -121,7 +203,7 @@ Config.Lightbar = {
     RoofMarginZ = 0.02,
 
     -- 滑らかな発光サイクル・光源設定
-    CycleDurationMs = 900, -- 赤↔青が滑らかに1往復する周期(ms)（大きいほどゆったり）
+    CycleDurationMs = 900, -- 左右が滑らかに1往復する周期(ms)（大きいほどゆったり）
     LightRange = 14.0,     -- 周囲を照らす光の到達距離(m)
     LightIntensity = 3.2,  -- 光の最大強さ
 
@@ -134,13 +216,14 @@ Config.Lightbar = {
 }
 
 -- ============================================================================
--- 7. 3D「POLICE」デカール設定（透過PNG 差替対応 / オプション .ydr スロット対応）
+-- 7. 3D「POLICE / EMS」デカール設定（透過PNG 差替対応 / オプション .ydr スロット対応）
 -- ============================================================================
 Config.Decals = {
-    DefaultColor = 'white', -- 'white' | 'black'
+    DefaultColor = 'white', -- PD既定: 'white' | 'black' （EMSは自動で 'ems_red'）
     Textures = {
-        white = 'assets/police_white.png',
-        black = 'assets/police_black.png',
+        white   = 'assets/police_white.png',
+        black   = 'assets/police_black.png',
+        ems_red = 'assets/ems_red.png',
     },
     -- 任意のカスタム .ydr デカールプロップを使いたい場合のみモデル名を指定（通常は nil）
     OptionalPropModel = nil,
@@ -196,3 +279,27 @@ Config.UITheme = {
     borderRadius = '12px',
     position = 'right',
 }
+
+-- ============================================================================
+-- 10. 共通ロール参照ヘルパー（クライアント・サーバー共用）
+-- ============================================================================
+function Config.GetDefaultRoleId()
+    if type(Config.Roles) == 'table' and Config.Roles[1] and Config.Roles[1].id then
+        return Config.Roles[1].id
+    end
+    return 'police'
+end
+
+function Config.GetRoleConfig(roleId)
+    if type(Config.Roles) ~= 'table' or #Config.Roles == 0 then
+        return nil
+    end
+    if type(roleId) == 'string' and roleId ~= '' then
+        for i = 1, #Config.Roles do
+            if Config.Roles[i].id == roleId then
+                return Config.Roles[i]
+            end
+        end
+    end
+    return Config.Roles[1]
+end

@@ -10,10 +10,27 @@
 PdRenderer = {}
 
 local TXD_NAME = 'wu_pdveh_txd'
-local TEX_POLICE_WHITE = 'police_white'
-local TEX_POLICE_BLACK = 'police_black'
 local TEX_LB_LENS      = 'lb_lens'
 local TEX_LB_GLOW      = 'lb_glow'
+
+local decalTextureMap = {} -- [colorId] = txdTexName
+
+local DEFAULT_LIGHTBAR_COLORS = {
+    left  = { off = { 115, 28, 34 },  on = { 255, 52, 64 },   light = { 255, 24, 34 },  glow = { 255, 32, 42 },  core = { 255, 225, 225 } },
+    right = { off = { 26, 58, 120 },  on = { 52, 158, 255 },  light = { 24, 118, 255 }, glow = { 28, 125, 255 }, core = { 215, 240, 255 } },
+}
+
+local function getRoleLightColors(role)
+    local roleDef = Config.GetRoleConfig and Config.GetRoleConfig(role)
+    if roleDef and roleDef.lightbar and roleDef.lightbar.left and roleDef.lightbar.right then
+        return roleDef.lightbar
+    end
+    local cfgColors = Config.Lightbar and Config.Lightbar.RoleColors
+    if cfgColors and role and cfgColors[role] and cfgColors[role].left and cfgColors[role].right then
+        return cfgColors[role]
+    end
+    return DEFAULT_LIGHTBAR_COLORS
+end
 
 local TWO_PI = math.pi * 2.0
 local DEG2RAD = math.pi / 180.0
@@ -59,13 +76,43 @@ local function initRuntimeTextures()
     local txd = CreateRuntimeTxd(TXD_NAME)
     if not txd then return end
 
-    local whitePath = (Config.Decals and Config.Decals.Textures and Config.Decals.Textures.white) or 'assets/police_white.png'
-    local blackPath = (Config.Decals and Config.Decals.Textures and Config.Decals.Textures.black) or 'assets/police_black.png'
+    decalTextureMap = {}
 
-    CreateRuntimeTextureFromImage(txd, TEX_POLICE_WHITE, whitePath)
-    CreateRuntimeTextureFromImage(txd, TEX_POLICE_BLACK, blackPath)
-    CreateRuntimeTextureFromImage(txd, TEX_LB_LENS,      'assets/lb_lens.png')
-    CreateRuntimeTextureFromImage(txd, TEX_LB_GLOW,      'assets/lb_glow.png')
+    local function registerDecalTex(colorId, assetPath)
+        if type(colorId) ~= 'string' or colorId == '' or type(assetPath) ~= 'string' or assetPath == '' then
+            return
+        end
+        if decalTextureMap[colorId] then return end
+        local texKey = 'dc_' .. colorId
+        CreateRuntimeTextureFromImage(txd, texKey, assetPath)
+        decalTextureMap[colorId] = texKey
+    end
+
+    -- 1. Config.Roles に定義された全ロールのデカールテクスチャを自動ロード
+    if type(Config.Roles) == 'table' then
+        for i = 1, #Config.Roles do
+            local colors = Config.Roles[i] and Config.Roles[i].decalColors
+            if type(colors) == 'table' then
+                for j = 1, #colors do
+                    registerDecalTex(colors[j].id, colors[j].texture)
+                end
+            end
+        end
+    end
+
+    -- 2. Config.Decals.Textures の追加・互換定義もすべてロード
+    if Config.Decals and type(Config.Decals.Textures) == 'table' then
+        for colorId, assetPath in pairs(Config.Decals.Textures) do
+            registerDecalTex(colorId, assetPath)
+        end
+    end
+
+    -- 3. 最低限のフォールバック保証
+    registerDecalTex('white', 'assets/police_white.png')
+    registerDecalTex('black', 'assets/police_black.png')
+
+    CreateRuntimeTextureFromImage(txd, TEX_LB_LENS, 'assets/lb_lens.png')
+    CreateRuntimeTextureFromImage(txd, TEX_LB_GLOW, 'assets/lb_glow.png')
 
     texturesReady = true
 end
@@ -278,9 +325,13 @@ local function renderRoofLightbar(
     camX, camY, camZ,
     cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz,
     rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
-    dims, lbOff, lightsOn, redOuter, redInner, blueOuter, blueInner, drawMesh
+    dims, lbOff, role, lightsOn, redOuter, redInner, blueOuter, blueInner, drawMesh
 )
     local cfgLb = Config.Lightbar
+    local roleColors = getRoleLightColors(role)
+    local cL = roleColors.left
+    local cR = roleColors.right
+
     local cx = (lbOff and lbOff.x) or 0.0
     local cy = (lbOff and lbOff.y) or 0.0
     local baseZ = dims.max.z + (cfgLb.RoofMarginZ or 0.02) + ((lbOff and lbOff.z) or 0.0)
@@ -294,11 +345,11 @@ local function renderRoofLightbar(
         local maxIntensity = cfgLb.LightIntensity or 3.2
         if redAvg > 0.05 then
             local lx, ly, lz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - 0.36, cy, baseZ + 0.14)
-            DrawLightWithRange(lx, ly, lz, 255, 24, 34, range, maxIntensity * redAvg)
+            DrawLightWithRange(lx, ly, lz, cL.light[1], cL.light[2], cL.light[3], range, maxIntensity * redAvg)
         end
         if blueAvg > 0.05 then
             local bx, by, bz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + 0.36, cy, baseZ + 0.14)
-            DrawLightWithRange(bx, by, bz, 24, 118, 255, range, maxIntensity * blueAvg)
+            DrawLightWithRange(bx, by, bz, cR.light[1], cR.light[2], cR.light[3], range, maxIntensity * blueAvg)
         end
     end
 
@@ -328,13 +379,13 @@ local function renderRoofLightbar(
     local rLv = lightsOn and redAvg or 0.0
     local bLv = lightsOn and blueAvg or 0.0
 
-    local rTintR = lerpInt(115, 255, rLv)
-    local rTintG = lerpInt(28,  52,  rLv)
-    local rTintB = lerpInt(34,  64,  rLv)
+    local rTintR = lerpInt(cL.off[1], cL.on[1], rLv)
+    local rTintG = lerpInt(cL.off[2], cL.on[2], rLv)
+    local rTintB = lerpInt(cL.off[3], cL.on[3], rLv)
 
-    local bTintR = lerpInt(26,  52,  bLv)
-    local bTintG = lerpInt(58,  158, bLv)
-    local bTintB = lerpInt(120, 255, bLv)
+    local bTintR = lerpInt(cR.off[1], cR.on[1], bLv)
+    local bTintG = lerpInt(cR.off[2], cR.on[2], bLv)
+    local bTintB = lerpInt(cR.off[3], cR.on[3], bLv)
 
     -- レンズ外周8点（下段 zLens0 / 上段 zLens1）
     -- Front: (-bevX, +hd) .. (+bevX, +hd)
@@ -442,46 +493,62 @@ local function renderRoofLightbar(
     -- 3. 点灯時の滑らかな3Dコロナ/ブルーム発光（左右2灯ずつ、わずかな位相差で波打つ輝き）
     if lightsOn then
         local zMid = (zLens0 + zLens1) * 0.5
-        -- 左赤・外側
+        -- 左・外側
         if redOuter > 0.08 then
             local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.68, cy, zMid)
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42, 0.24, 255, 32, 42, math_floor(195 * redOuter))
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16, 0.10, 255, 225, 225, math_floor(220 * redOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42, 0.24, cL.glow[1], cL.glow[2], cL.glow[3], math_floor(195 * redOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16, 0.10, cL.core[1], cL.core[2], cL.core[3], math_floor(220 * redOuter))
         end
-        -- 左赤・内側
+        -- 左・内側
         if redInner > 0.08 then
             local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.30, cy, zMid)
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36, 0.20, 255, 38, 48, math_floor(175 * redInner))
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14, 0.09, 255, 225, 225, math_floor(200 * redInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36, 0.20, cL.glow[1], cL.glow[2], cL.glow[3], math_floor(175 * redInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14, 0.09, cL.core[1], cL.core[2], cL.core[3], math_floor(200 * redInner))
         end
-        -- 右青・内側
+        -- 右・内側
         if blueInner > 0.08 then
             local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.30, cy, zMid)
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36, 0.20, 32, 132, 255, math_floor(175 * blueInner))
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14, 0.09, 215, 240, 255, math_floor(200 * blueInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36, 0.20, cR.glow[1], cR.glow[2], cR.glow[3], math_floor(175 * blueInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14, 0.09, cR.core[1], cR.core[2], cR.core[3], math_floor(200 * blueInner))
         end
-        -- 右青・外側
+        -- 右・外側
         if blueOuter > 0.08 then
             local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.68, cy, zMid)
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42, 0.24, 28, 125, 255, math_floor(195 * blueOuter))
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16, 0.10, 215, 240, 255, math_floor(220 * blueOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42, 0.24, cR.glow[1], cR.glow[2], cR.glow[3], math_floor(195 * blueOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16, 0.10, cR.core[1], cR.core[2], cR.core[3], math_floor(220 * blueOuter))
         end
     end
 end
 
 -- ============================================================================
--- 3D「POLICE」デカール描画（左ドア / 右ドア / ボンネット / リア個別ON/OFF）
+-- 3D「POLICE / EMS」デカール描画（左ドア / 右ドア / ボンネット / リア個別ON/OFF）
 -- ============================================================================
+
+local function resolveDecalTexture(dc, role)
+    local colorId = dc and dc.color
+    if colorId and decalTextureMap[colorId] then
+        return decalTextureMap[colorId]
+    end
+    local roleDef = Config.GetRoleConfig and Config.GetRoleConfig(role)
+    if roleDef and type(roleDef.decalColors) == 'table' and roleDef.decalColors[1] then
+        local firstId = roleDef.decalColors[1].id
+        if firstId and decalTextureMap[firstId] then
+            return decalTextureMap[firstId]
+        end
+    end
+    return decalTextureMap['white']
+end
 
 local function renderPoliceDecals(
     camX, camY, camZ,
     rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
-    dims, dc
+    dims, dc, role
 )
     if not dc then return end
     if not (dc.ld or dc.rd or dc.hd or dc.rr) then return end
 
-    local tex = (dc.color == 'black') and TEX_POLICE_BLACK or TEX_POLICE_WHITE
+    local tex = resolveDecalTexture(dc, role)
+    if not tex then return end
     local scale = tonumber(dc.scale) or 1.0
     local cfgDc = Config.Decals
 
@@ -680,14 +747,14 @@ local function ensureRenderLoop()
                             camX, camY, camZ,
                             cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz,
                             rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
-                            dims, cfg.lb, lightsOn, redOuter, redInner, blueOuter, blueInner, onScreen and drawLightbarMesh
+                            dims, cfg.lb, cfg.role, lightsOn, redOuter, redInner, blueOuter, blueInner, onScreen and drawLightbarMesh
                         )
 
                         if onScreen and item.distSq <= maxDecalDistSq then
                             renderPoliceDecals(
                                 camX, camY, camZ,
                                 rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
-                                dims, cfg.dc
+                                dims, cfg.dc, cfg.role
                             )
                         end
                     end
