@@ -6,6 +6,7 @@
         role: 'police',
         roles: [],
         config: null,
+        defaults: { dcScale: 1.0 },
         testLights: false,
         hasRecord: false,
         locales: {},
@@ -249,6 +250,18 @@
         });
     }
 
+    function syncLightbarStyleUI() {
+        const style = (state.config && state.config.lb && state.config.lb.style) || 'standard';
+        document.querySelectorAll('[data-lb-style]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.lbStyle === style);
+        });
+        const isNone = style === 'none';
+        const sliders = $('lb-sliders');
+        const note = $('lb-none-note');
+        if (sliders) sliders.classList.toggle('hidden', isNone);
+        if (note) note.classList.toggle('hidden', !isNone);
+    }
+
     function syncControlsFromConfig(limits) {
         SLIDER_BINDINGS.forEach((b) => {
             const input = $('sl-' + b.id);
@@ -273,6 +286,7 @@
             btn.classList.toggle('active', btn.dataset.decalColor === state.config.dc.color);
         });
 
+        syncLightbarStyleUI();
         $('btn-test-lights').classList.toggle('active', state.testLights);
     }
 
@@ -300,6 +314,17 @@
             });
         });
 
+        document.querySelectorAll('[data-lb-style]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                if (!state.config || !state.config.lb) return;
+                const nextStyle = btn.dataset.lbStyle;
+                if (state.config.lb.style === nextStyle) return;
+                state.config.lb.style = nextStyle;
+                syncLightbarStyleUI();
+                schedulePreview();
+            });
+        });
+
         $('btn-test-lights').addEventListener('click', () => {
             state.testLights = !state.testLights;
             $('btn-test-lights').classList.toggle('active', state.testLights);
@@ -308,8 +333,9 @@
 
         $('btn-reset').addEventListener('click', () => {
             if (!state.config) return;
-            state.config.lb = { x: 0, y: 0, z: 0 };
-            state.config.dc.scale = 1.0;
+            const currentStyle = (state.config.lb && state.config.lb.style) || 'standard';
+            state.config.lb = { style: currentStyle, x: 0, y: 0, z: 0 };
+            state.config.dc.scale = Number(state.defaults && state.defaults.dcScale) || 1.0;
             state.config.dc.sideZ = 0;
             state.config.dc.sideY = 0;
             state.config.dc.sideOut = 0;
@@ -351,6 +377,9 @@
             state.roles = Array.isArray(msg.roles) ? msg.roles : [];
             state.role = msg.role || (state.roles[0] && state.roles[0].id) || 'police';
             state.config = msg.config;
+            state.defaults = {
+                dcScale: (msg.defaults && Number(msg.defaults.dcScale)) || 1.0,
+            };
             state.testLights = false;
             state.hasRecord = Boolean(msg.vehicle && msg.vehicle.hasRecord);
 

@@ -163,6 +163,13 @@ local function isValidPaintPreset(id, role)
     return false
 end
 
+local function sanitizeLightbarStyle(style)
+    if style == 'compact' or style == 'none' or style == 'standard' then
+        return style
+    end
+    return 'standard'
+end
+
 local function sanitizeOrigPaint(raw)
     if type(raw) ~= 'table' then return nil end
     local out = {
@@ -212,6 +219,7 @@ local function sanitizeConfig(raw, existing, role)
         paint = paintId,
         origPaint = origPaint,
         lb = {
+            style = sanitizeLightbarStyle(lbRaw.style),
             x = clamp(lbRaw.x, lbLim.x.min, lbLim.x.max, 0.0),
             y = clamp(lbRaw.y, lbLim.y.min, lbLim.y.max, 0.0),
             z = clamp(lbRaw.z, lbLim.z.min, lbLim.z.max, 0.0),

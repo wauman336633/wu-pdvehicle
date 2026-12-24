@@ -52,13 +52,19 @@
                     <p class="micro-note" data-i18n="ui_plate_unchanged">※ ナンバープレートは変更されません</p>
                 </section>
 
-                <!-- 2. Roof Lightbar Position -->
+                <!-- 2. Lightbar Style & Position -->
                 <section class="section">
                     <div class="section-head">
-                        <span class="section-title" data-i18n="ui_section_lightbar">屋根上パトランプ位置調整</span>
+                        <span class="section-title" data-i18n="ui_section_lightbar">パトランプ設定</span>
                         <button id="btn-test-lights" class="chip-btn" data-i18n="ui_btn_test_lights">点灯テスト</button>
                     </div>
-                    <div class="slider-group">
+                    <div id="lb-style-list" class="segmented segmented-full" role="group">
+                        <button type="button" class="seg-btn" data-lb-style="standard" data-i18n="ui_lb_style_standard">標準バー</button>
+                        <button type="button" class="seg-btn" data-lb-style="compact" data-i18n="ui_lb_style_compact">小型</button>
+                        <button type="button" class="seg-btn" data-lb-style="none" data-i18n="ui_lb_style_none">なし</button>
+                    </div>
+                    <p id="lb-none-note" class="micro-note hidden" data-i18n="ui_lb_none_note">※ ランプ本体は非表示になります（Qキーで路面反射光＆サイレンが動作）</p>
+                    <div id="lb-sliders" class="slider-group">
                         <label class="slider-row">
                             <span data-i18n="ui_axis_x">左右 (X)</span>
                             <input id="sl-lb-x" type="range" step="0.01" />

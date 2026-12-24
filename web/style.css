@@ -300,6 +300,18 @@ body {
     padding: 2px;
 }
 
+.segmented-full {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    width: 100%;
+    gap: 2px;
+}
+
+.segmented-full .seg-btn {
+    text-align: center;
+    padding: 5px 6px;
+}
+
 .seg-btn {
     border: none;
     background: transparent;

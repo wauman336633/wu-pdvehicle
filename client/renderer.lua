@@ -43,6 +43,7 @@ local renderThreadRunning = false
 
 -- ランタイムキャッシュ
 local modelDimCache = {}  -- [modelHash] = { min = vec3, max = vec3 }
+local modelBikeCache = {} -- [modelHash] = boolean
 local activeVehicles = {} -- 配列: { veh, cfg, live, distSq }
 local attachedProps = {}  -- [veh] = { lb = propHandle, dc = propHandle }
 
@@ -129,6 +130,15 @@ local function getVehicleDims(veh)
     cached = { min = minD, max = maxD }
     modelDimCache[hash] = cached
     return cached
+end
+
+local function isBikeVehicle(veh)
+    local hash = GetEntityModel(veh)
+    local cached = modelBikeCache[hash]
+    if cached ~= nil then return cached end
+    local isBike = (GetVehicleClass(veh) == 8) or IsThisModelABike(hash)
+    modelBikeCache[hash] = isBike == true
+    return modelBikeCache[hash]
 end
 
 local function getVehicleBasis(veh)
@@ -300,10 +310,10 @@ end
 local function drawMountFoot(
     camX, camY, camZ,
     rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
-    footX, cy, zBot, zTop
+    footX, cy, zBot, zTop, fw, fd
 )
-    local fw = 0.032
-    local fd = 0.095
+    fw = fw or 0.032
+    fd = fd or 0.095
     local aX, aY, aZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX - fw, cy + fd, zBot)
     local bX, bY, bZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX + fw, cy + fd, zBot)
     local cX, cY, cZ = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, footX + fw, cy + fd, zTop)
@@ -325,50 +335,73 @@ local function renderRoofLightbar(
     camX, camY, camZ,
     cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz,
     rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
-    dims, lbOff, role, lightsOn, redOuter, redInner, blueOuter, blueInner, drawMesh
+    dims, isBike, lbOff, role, lightsOn, redOuter, redInner, blueOuter, blueInner, drawMesh
 )
     local cfgLb = Config.Lightbar
+    local cfgCompact = cfgLb.Compact or {}
+    local cfgBike = cfgLb.Bike or {}
     local roleColors = getRoleLightColors(role)
     local cL = roleColors.left
     local cR = roleColors.right
 
+    local style = (lbOff and lbOff.style) or 'standard'
+    local isCompact = (style == 'compact')
+    local isNone = (style == 'none')
+
+    local baseY = isBike and (dims.min.y * (cfgBike.RearYRatio or 0.58)) or 0.0
+    local marginZ = isBike and (cfgBike.RoofMarginZ or -0.10) or (cfgLb.RoofMarginZ or 0.02)
+
     local cx = (lbOff and lbOff.x) or 0.0
-    local cy = (lbOff and lbOff.y) or 0.0
-    local baseZ = dims.max.z + (cfgLb.RoofMarginZ or 0.02) + ((lbOff and lbOff.z) or 0.0)
+    local cy = baseY + ((lbOff and lbOff.y) or 0.0)
+    local baseZ = dims.max.z + marginZ + ((lbOff and lbOff.z) or 0.0)
+
+    local hw = ((isCompact and cfgCompact.Width) or cfgLb.Width or 1.06) * 0.5
+    local hd = ((isCompact and cfgCompact.Depth) or cfgLb.Depth or 0.24) * 0.5
+    local h  = (isCompact and cfgCompact.Height) or cfgLb.Height or 0.085
 
     local redAvg  = (redOuter + redInner) * 0.5
     local blueAvg = (blueOuter + blueInner) * 0.5
 
-    -- 1. 滑らかな動的ワールド光源（路面・壁への連続ウェーブ反射光）
+    -- 1. 滑らかな動的ワールド光源（路面・壁への連続ウェーブ反射光 / style=='none' 時も点灯）
     if lightsOn and Config.Performance.EnableWorldLights ~= false then
         local range = cfgLb.LightRange or 14.0
         local maxIntensity = cfgLb.LightIntensity or 3.2
+        local lightOffX, lightY, lightZ
+        if isNone then
+            lightOffX = 0.18
+            lightY = 0.0
+            lightZ = dims.max.z + 0.14
+        else
+            lightOffX = isCompact and (hw * 0.65) or 0.36
+            lightY = cy
+            lightZ = baseZ + (isCompact and 0.10 or 0.14)
+        end
+        local lightBaseX = isNone and 0.0 or cx
+
         if redAvg > 0.05 then
-            local lx, ly, lz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - 0.36, cy, baseZ + 0.14)
+            local lx, ly, lz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lightBaseX - lightOffX, lightY, lightZ)
             DrawLightWithRange(lx, ly, lz, cL.light[1], cL.light[2], cL.light[3], range, maxIntensity * redAvg)
         end
         if blueAvg > 0.05 then
-            local bx, by, bz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + 0.36, cy, baseZ + 0.14)
+            local bx, by, bz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lightBaseX + lightOffX, lightY, lightZ)
             DrawLightWithRange(bx, by, bz, cR.light[1], cR.light[2], cR.light[3], range, maxIntensity * blueAvg)
         end
     end
 
-    if not drawMesh then return end
+    if isNone or not drawMesh then return end
 
     -- 2. エアロLEDバー寸法定義（マウント脚 + 薄型アルミ土台 + 面取り光学レンズ + トップキャップ）
-    local hw = (cfgLb.Width or 1.06) * 0.5
-    local hd = (cfgLb.Depth or 0.24) * 0.5
-    local h  = cfgLb.Height or 0.085
-
-    local zFoot = baseZ - 0.055 -- 屋根にしっかり差し込む脚の下端
-    local zBase = baseZ         -- アルミシャーシ下端
-    local zLens0 = baseZ + 0.018
-    local zLens1 = baseZ + h - 0.012
+    local zFoot  = baseZ - (isCompact and 0.032 or 0.055) -- 車体・キャリアにしっかり差し込む脚の下端
+    local zBase  = baseZ                                  -- アルミシャーシ下端
+    local zLens0 = baseZ + (isCompact and 0.011 or 0.018)
+    local zLens1 = baseZ + h - (isCompact and 0.008 or 0.012)
     local zTop   = baseZ + h
 
     -- マウント脚（左右2本）
-    drawMountFoot(camX, camY, camZ, rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.72, cy, zFoot, zBase + 0.005)
-    drawMountFoot(camX, camY, camZ, rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.72, cy, zFoot, zBase + 0.005)
+    local footW = isCompact and 0.016 or 0.032
+    local footD = isCompact and 0.045 or 0.095
+    drawMountFoot(camX, camY, camZ, rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.72, cy, zFoot, zBase + 0.004, footW, footD)
+    drawMountFoot(camX, camY, camZ, rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.72, cy, zFoot, zBase + 0.004, footW, footD)
 
     -- コーナー面取り幅（八角形エアロシルエット）
     local bevX = hw * 0.84
@@ -493,29 +526,30 @@ local function renderRoofLightbar(
     -- 3. 点灯時の滑らかな3Dコロナ/ブルーム発光（左右2灯ずつ、わずかな位相差で波打つ輝き）
     if lightsOn then
         local zMid = (zLens0 + zLens1) * 0.5
+        local gs = isCompact and (cfgCompact.GlowScale or 0.55) or 1.0
         -- 左・外側
         if redOuter > 0.08 then
             local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.68, cy, zMid)
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42, 0.24, cL.glow[1], cL.glow[2], cL.glow[3], math_floor(195 * redOuter))
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16, 0.10, cL.core[1], cL.core[2], cL.core[3], math_floor(220 * redOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42 * gs, 0.24 * gs, cL.glow[1], cL.glow[2], cL.glow[3], math_floor(195 * redOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16 * gs, 0.10 * gs, cL.core[1], cL.core[2], cL.core[3], math_floor(220 * redOuter))
         end
         -- 左・内側
         if redInner > 0.08 then
             local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.30, cy, zMid)
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36, 0.20, cL.glow[1], cL.glow[2], cL.glow[3], math_floor(175 * redInner))
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14, 0.09, cL.core[1], cL.core[2], cL.core[3], math_floor(200 * redInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36 * gs, 0.20 * gs, cL.glow[1], cL.glow[2], cL.glow[3], math_floor(175 * redInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14 * gs, 0.09 * gs, cL.core[1], cL.core[2], cL.core[3], math_floor(200 * redInner))
         end
         -- 右・内側
         if blueInner > 0.08 then
             local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.30, cy, zMid)
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36, 0.20, cR.glow[1], cR.glow[2], cR.glow[3], math_floor(175 * blueInner))
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14, 0.09, cR.core[1], cR.core[2], cR.core[3], math_floor(200 * blueInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36 * gs, 0.20 * gs, cR.glow[1], cR.glow[2], cR.glow[3], math_floor(175 * blueInner))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14 * gs, 0.09 * gs, cR.core[1], cR.core[2], cR.core[3], math_floor(200 * blueInner))
         end
         -- 右・外側
         if blueOuter > 0.08 then
             local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.68, cy, zMid)
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42, 0.24, cR.glow[1], cR.glow[2], cR.glow[3], math_floor(195 * blueOuter))
-            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16, 0.10, cR.core[1], cR.core[2], cR.core[3], math_floor(220 * blueOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42 * gs, 0.24 * gs, cR.glow[1], cR.glow[2], cR.glow[3], math_floor(195 * blueOuter))
+            drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16 * gs, 0.10 * gs, cR.core[1], cR.core[2], cR.core[3], math_floor(220 * blueOuter))
         end
     end
 end
@@ -638,6 +672,7 @@ end
 
 local function ensurePropAttached(veh, lbOff)
     if Config.Lightbar.Mode ~= 'prop' or not Config.Lightbar.PropModel then return end
+    if lbOff and lbOff.style == 'none' then return end
     local modelHash = type(Config.Lightbar.PropModel) == 'number'
         and Config.Lightbar.PropModel
         or joaat(Config.Lightbar.PropModel)
@@ -646,9 +681,13 @@ local function ensurePropAttached(veh, lbOff)
 
     local entry = attachedProps[veh]
     local dims = getVehicleDims(veh)
+    local isBike = isBikeVehicle(veh)
+    local cfgBike = Config.Lightbar.Bike or {}
+    local baseY = isBike and (dims.min.y * (cfgBike.RearYRatio or 0.58)) or 0.0
+    local marginZ = isBike and (cfgBike.RoofMarginZ or -0.10) or (Config.Lightbar.RoofMarginZ or 0.02)
     local ox = (lbOff and lbOff.x) or 0.0
-    local oy = (lbOff and lbOff.y) or 0.0
-    local oz = dims.max.z + (Config.Lightbar.RoofMarginZ or 0.02) + ((lbOff and lbOff.z) or 0.0)
+    local oy = baseY + ((lbOff and lbOff.y) or 0.0)
+    local oz = dims.max.z + marginZ + ((lbOff and lbOff.z) or 0.0)
 
     if entry and DoesEntityExist(entry.lb) then
         if entry.ox ~= ox or entry.oy ~= oy or entry.oz ~= oz then
@@ -737,6 +776,7 @@ local function ensureRenderLoop()
                     -- 画面外でも近距離でライト点灯中なら反射光のみ更新、それ以外は完全スキップ
                     if onScreen or (lightsOn and item.distSq < 900.0) then
                         local dims = getVehicleDims(veh)
+                        local isBike = isBikeVehicle(veh)
                         local rightV, fwdV, upV, posV = getVehicleBasis(veh)
                         local rx, ry, rz = rightV.x, rightV.y, rightV.z
                         local fx, fy, fz = fwdV.x, fwdV.y, fwdV.z
@@ -747,7 +787,7 @@ local function ensureRenderLoop()
                             camX, camY, camZ,
                             cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz,
                             rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
-                            dims, cfg.lb, cfg.role, lightsOn, redOuter, redInner, blueOuter, blueInner, onScreen and drawLightbarMesh
+                            dims, isBike, cfg.lb, cfg.role, lightsOn, redOuter, redInner, blueOuter, blueInner, onScreen and drawLightbarMesh
                         )
 
                         if onScreen and item.distSq <= maxDecalDistSq then
@@ -811,7 +851,7 @@ function PdRenderer.RefreshPool()
                             lightsOn = lightsOn,
                             distSq = distSq,
                         }
-                        if Config.Lightbar.Mode == 'prop' and Config.Lightbar.PropModel then
+                        if Config.Lightbar.Mode == 'prop' and Config.Lightbar.PropModel and (not cfg.lb or cfg.lb.style ~= 'none') then
                             validProps[veh] = true
                             ensurePropAttached(veh, cfg.lb)
                         end

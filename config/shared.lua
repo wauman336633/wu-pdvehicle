@@ -202,6 +202,21 @@ Config.Lightbar = {
     Height = 0.085,
     RoofMarginZ = 0.02,
 
+    -- 小型コンパクトLEDバー寸法（バイク・覆面車両向け）
+    Compact = {
+        Width = 0.28,
+        Depth = 0.12,
+        Height = 0.055,
+        GlowScale = 0.55,
+    },
+
+    -- バイク（VehicleClass 8 / IsThisModelABike）向け初期配置設定
+    Bike = {
+        DefaultStyle = 'compact', -- 'standard' | 'compact' | 'none'
+        RearYRatio = 0.58,        -- dims.min.y に掛ける係数（リア・テール上部寄り）
+        RoofMarginZ = -0.10,      -- dims.max.z からの高さ補正（スクリーン/ミラー上端よりやや下げてテール付近へ）
+    },
+
     -- 滑らかな発光サイクル・光源設定
     CycleDurationMs = 900, -- 左右が滑らかに1往復する周期(ms)（大きいほどゆったり）
     LightRange = 14.0,     -- 周囲を照らす光の到達距離(m)
@@ -210,8 +225,8 @@ Config.Lightbar = {
     -- 位置微調整の許容範囲（メートル）
     OffsetLimits = {
         x = { min = -0.35, max = 0.35 },
-        y = { min = -1.20, max = 1.20 },
-        z = { min = -0.45, max = 0.45 },
+        y = { min = -1.50, max = 1.50 },
+        z = { min = -0.60, max = 0.60 },
     },
 }
 
@@ -236,7 +251,7 @@ Config.Decals = {
     RearWidth  = 0.62,
     RearHeight = 0.155,
 
-    -- 既定の部位ON/OFF
+    -- 既定の部位ON/OFF（四輪車）
     Defaults = {
         ld = true,  -- 左ドア
         rd = true,  -- 右ドア
@@ -245,9 +260,18 @@ Config.Decals = {
         scale = 1.0,
     },
 
+    -- バイク向け既定の部位ON/OFF（左右側面のみ小さく初期ON）
+    BikeDefaults = {
+        ld = true,
+        rd = true,
+        hd = false,
+        rr = false,
+        scale = 0.35,
+    },
+
     -- スライダー調整範囲
     Limits = {
-        scale   = { min = 0.50, max = 1.60 },
+        scale   = { min = 0.25, max = 1.60 },
         sideZ   = { min = -0.45, max = 0.45 },
         sideY   = { min = -0.80, max = 0.80 },
         sideOut = { min = -0.25, max = 0.25 },

@@ -130,15 +130,33 @@ local function isValidDecalColorForRole(colorId, roleId)
     return false
 end
 
-local function buildDefaultConfig(role)
-    local d = Config.Decals.Defaults or {}
+local function isBikeVehicle(veh)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    return (GetVehicleClass(veh) == 8) or IsThisModelABike(GetEntityModel(veh))
+end
+
+local function normalizeLightbarStyle(style, fallback)
+    if style == 'standard' or style == 'compact' or style == 'none' then
+        return style
+    end
+    return fallback or 'standard'
+end
+
+local function buildDefaultConfig(role, isBike)
+    local d = (isBike and Config.Decals.BikeDefaults) or Config.Decals.Defaults or {}
     local roleDef = Config.GetRoleConfig(role)
     local normalizedRole = (roleDef and roleDef.id) or Config.GetDefaultRoleId()
+    local defaultStyle = (isBike and Config.Lightbar.Bike and Config.Lightbar.Bike.DefaultStyle) or 'standard'
     return {
         enabled = true,
         role = normalizedRole,
         paint = 'original',
-        lb = { x = 0.0, y = 0.0, z = 0.0 },
+        lb = {
+            style = normalizeLightbarStyle(defaultStyle, 'standard'),
+            x = 0.0,
+            y = 0.0,
+            z = 0.0,
+        },
         dc = {
             color   = getDefaultDecalColorForRole(normalizedRole),
             scale   = d.scale or 1.0,
@@ -331,9 +349,12 @@ local function openPanel()
     editingAvailableRoles = availableIds
     editingTestLights = false
 
-    local draft = res.record and cloneTable(res.record) or buildDefaultConfig(role)
+    local isBike = isBikeVehicle(veh)
+    local draft = res.record and cloneTable(res.record) or buildDefaultConfig(role, isBike)
     draft.enabled = true
     draft.role = role
+    draft.lb = draft.lb or { x = 0.0, y = 0.0, z = 0.0 }
+    draft.lb.style = normalizeLightbarStyle(draft.lb.style, 'standard')
     draft.dc = draft.dc or {}
     if not isValidDecalColorForRole(draft.dc.color, role) then
         draft.dc.color = getDefaultDecalColorForRole(role)
@@ -379,6 +400,10 @@ local function openPanel()
     -- 初期プレビュー反映
     PdRenderer.SetPreview(editingVeh, editingDraft, false)
 
+    local defaultDecalScale = (isBike and Config.Decals.BikeDefaults and Config.Decals.BikeDefaults.scale)
+        or (Config.Decals.Defaults and Config.Decals.Defaults.scale)
+        or 1.0
+
     SendNUIMessage({
         action = 'open',
         role = role,
@@ -389,6 +414,10 @@ local function openPanel()
             plate = res.plate,
             model = displayName,
             hasRecord = res.hasRecord == true,
+            isBike = isBike,
+        },
+        defaults = {
+            dcScale = defaultDecalScale,
         },
         config = editingDraft,
         limits = {
