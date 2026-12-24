@@ -81,6 +81,26 @@
                             <output id="val-lb-z">0.00</output>
                         </label>
                     </div>
+                    <details id="lb-angle-tune" class="fine-tune">
+                        <summary data-i18n="ui_lb_angle_adjust">角度微調整（傾き・回転）</summary>
+                        <div class="slider-group">
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_pitch">前後傾き</span>
+                                <input id="sl-lb-pitch" type="range" step="1" />
+                                <output id="val-lb-pitch">0°</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_roll">左右傾き</span>
+                                <input id="sl-lb-roll" type="range" step="1" />
+                                <output id="val-lb-roll">0°</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_yaw">水平回転</span>
+                                <input id="sl-lb-yaw" type="range" step="1" />
+                                <output id="val-lb-yaw">0°</output>
+                            </label>
+                        </div>
+                    </details>
                 </section>
 
                 <!-- 3. 3D POLICE / EMS Decals -->
@@ -117,7 +137,7 @@
                         </label>
                     </div>
 
-                    <!-- Collapsible Fine Offsets (keeps UI compact & fast) -->
+                    <!-- Collapsible Fine Offsets & Angles (keeps UI compact & fast) -->
                     <details class="fine-tune">
                         <summary data-i18n="ui_side_adjust">側面（左右ドア）微調整</summary>
                         <div class="slider-group">
@@ -136,6 +156,21 @@
                                 <input id="sl-dc-sideOut" type="range" step="0.005" />
                                 <output id="val-dc-sideOut">0.00</output>
                             </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_side_tilt">上下傾き</span>
+                                <input id="sl-dc-sideTilt" type="range" step="1" />
+                                <output id="val-dc-sideTilt">0°</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_side_roll">斜め回転</span>
+                                <input id="sl-dc-sideRoll" type="range" step="1" />
+                                <output id="val-dc-sideRoll">0°</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_side_yaw">前後絞り</span>
+                                <input id="sl-dc-sideYaw" type="range" step="1" />
+                                <output id="val-dc-sideYaw">0°</output>
+                            </label>
                         </div>
                     </details>
 
@@ -152,6 +187,16 @@
                                 <input id="sl-dc-hoodY" type="range" step="0.01" />
                                 <output id="val-dc-hoodY">0.00</output>
                             </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_slope">傾斜角</span>
+                                <input id="sl-dc-hoodPitch" type="range" step="1" />
+                                <output id="val-dc-hoodPitch">0°</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_heading">向き回転</span>
+                                <input id="sl-dc-hoodYaw" type="range" step="1" />
+                                <output id="val-dc-hoodYaw">0°</output>
+                            </label>
                         </div>
                     </details>
 
@@ -167,6 +212,16 @@
                                 <span data-i18n="ui_offset_out">車体からの距離</span>
                                 <input id="sl-dc-rearOut" type="range" step="0.005" />
                                 <output id="val-dc-rearOut">0.00</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_slope">傾斜角</span>
+                                <input id="sl-dc-rearPitch" type="range" step="1" />
+                                <output id="val-dc-rearPitch">0°</output>
+                            </label>
+                            <label class="slider-row">
+                                <span data-i18n="ui_rot_side_roll">斜め回転</span>
+                                <input id="sl-dc-rearRoll" type="range" step="1" />
+                                <output id="val-dc-rearRoll">0°</output>
                             </label>
                         </div>
                     </details>

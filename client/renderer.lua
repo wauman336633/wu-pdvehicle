@@ -34,6 +34,7 @@ end
 
 local TWO_PI = math.pi * 2.0
 local DEG2RAD = math.pi / 180.0
+local HOOD_BASE_PITCH_RAD = math.atan(0.22)
 local math_sin = math.sin
 local math_cos = math.cos
 local math_floor = math.floor
@@ -163,6 +164,61 @@ local function toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, ly, l
         px + rx * lx + fx * ly + ux * lz,
         py + ry * lx + fy * ly + uy * lz,
         pz + rz * lx + fz * ly + uz * lz
+end
+
+---正規直交基底 (R, F, U) をローカル (pitch, roll, yaw) [度] で回転する（すべて0なら高速パス）
+local function rotateBasis(rx, ry, rz, fx, fy, fz, ux, uy, uz, pitchDeg, rollDeg, yawDeg)
+    if (pitchDeg == 0.0 or not pitchDeg) and (rollDeg == 0.0 or not rollDeg) and (yawDeg == 0.0 or not yawDeg) then
+        return rx, ry, rz, fx, fy, fz, ux, uy, uz
+    end
+
+    local r1x, r1y, r1z = rx, ry, rz
+    local f1x, f1y, f1z = fx, fy, fz
+    local u1x, u1y, u1z = ux, uy, uz
+
+    -- 1. Yaw (Z軸まわり: +で反時計回り / 左向き)
+    if yawDeg and yawDeg ~= 0.0 then
+        local rad = yawDeg * DEG2RAD
+        local c, s = math_cos(rad), math_sin(rad)
+        local nrx = r1x * c + f1x * s
+        local nry = r1y * c + f1y * s
+        local nrz = r1z * c + f1z * s
+        local nfx = -r1x * s + f1x * c
+        local nfy = -r1y * s + f1y * c
+        local nfz = -r1z * s + f1z * c
+        r1x, r1y, r1z = nrx, nry, nrz
+        f1x, f1y, f1z = nfx, nfy, nfz
+    end
+
+    -- 2. Pitch (X軸まわり: +で前上がり)
+    if pitchDeg and pitchDeg ~= 0.0 then
+        local rad = pitchDeg * DEG2RAD
+        local c, s = math_cos(rad), math_sin(rad)
+        local nfx = f1x * c + u1x * s
+        local nfy = f1y * c + u1y * s
+        local nfz = f1z * c + u1z * s
+        local nux = -f1x * s + u1x * c
+        local nuy = -f1y * s + u1y * c
+        local nuz = -f1z * s + u1z * c
+        f1x, f1y, f1z = nfx, nfy, nfz
+        u1x, u1y, u1z = nux, nuy, nuz
+    end
+
+    -- 3. Roll (Y軸まわり: +で右下がり)
+    if rollDeg and rollDeg ~= 0.0 then
+        local rad = rollDeg * DEG2RAD
+        local c, s = math_cos(rad), math_sin(rad)
+        local nrx = r1x * c - u1x * s
+        local nry = r1y * c - u1y * s
+        local nrz = r1z * c - u1z * s
+        local nux = r1x * s + u1x * c
+        local nuy = r1y * s + u1y * c
+        local nuz = r1z * s + u1z * c
+        r1x, r1y, r1z = nrx, nry, nrz
+        u1x, u1y, u1z = nux, nuy, nuz
+    end
+
+    return r1x, r1y, r1z, f1x, f1y, f1z, u1x, u1y, u1z
 end
 
 ---カメラ向き判定付きテクスチャクワッド描画（背面は0ポリゴンでスキップ）
@@ -355,6 +411,16 @@ local function renderRoofLightbar(
     local cy = baseY + ((lbOff and lbOff.y) or 0.0)
     local baseZ = dims.max.z + marginZ + ((lbOff and lbOff.z) or 0.0)
 
+    local lbPitch = (lbOff and tonumber(lbOff.pitch)) or 0.0
+    local lbRoll  = (lbOff and tonumber(lbOff.roll))  or 0.0
+    local lbYaw   = (lbOff and tonumber(lbOff.yaw))   or 0.0
+
+    -- ライトバー中心をピボットとしたローカル基底（角度すべて0なら車両基底をそのまま流用）
+    local lpx, lpy, lpz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx, cy, baseZ)
+    local lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz = rotateBasis(
+        rx, ry, rz, fx, fy, fz, ux, uy, uz, lbPitch, lbRoll, lbYaw
+    )
+
     local hw = ((isCompact and cfgCompact.Width) or cfgLb.Width or 1.06) * 0.5
     local hd = ((isCompact and cfgCompact.Depth) or cfgLb.Depth or 0.24) * 0.5
     local h  = (isCompact and cfgCompact.Height) or cfgLb.Height or 0.085
@@ -366,42 +432,46 @@ local function renderRoofLightbar(
     if lightsOn and Config.Performance.EnableWorldLights ~= false then
         local range = cfgLb.LightRange or 14.0
         local maxIntensity = cfgLb.LightIntensity or 3.2
-        local lightOffX, lightY, lightZ
         if isNone then
-            lightOffX = 0.18
-            lightY = 0.0
-            lightZ = dims.max.z + 0.14
+            local lightOffX = 0.18
+            local lightZ = dims.max.z + 0.14
+            if redAvg > 0.05 then
+                local lx, ly, lz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -lightOffX, 0.0, lightZ)
+                DrawLightWithRange(lx, ly, lz, cL.light[1], cL.light[2], cL.light[3], range, maxIntensity * redAvg)
+            end
+            if blueAvg > 0.05 then
+                local bx, by, bz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lightOffX, 0.0, lightZ)
+                DrawLightWithRange(bx, by, bz, cR.light[1], cR.light[2], cR.light[3], range, maxIntensity * blueAvg)
+            end
         else
-            lightOffX = isCompact and (hw * 0.65) or 0.36
-            lightY = cy
-            lightZ = baseZ + (isCompact and 0.10 or 0.14)
-        end
-        local lightBaseX = isNone and 0.0 or cx
-
-        if redAvg > 0.05 then
-            local lx, ly, lz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lightBaseX - lightOffX, lightY, lightZ)
-            DrawLightWithRange(lx, ly, lz, cL.light[1], cL.light[2], cL.light[3], range, maxIntensity * redAvg)
-        end
-        if blueAvg > 0.05 then
-            local bx, by, bz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lightBaseX + lightOffX, lightY, lightZ)
-            DrawLightWithRange(bx, by, bz, cR.light[1], cR.light[2], cR.light[3], range, maxIntensity * blueAvg)
+            local lightOffX = isCompact and (hw * 0.65) or 0.36
+            local lightZ = isCompact and 0.10 or 0.14
+            if redAvg > 0.05 then
+                local lx, ly, lz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -lightOffX, 0.0, lightZ)
+                DrawLightWithRange(lx, ly, lz, cL.light[1], cL.light[2], cL.light[3], range, maxIntensity * redAvg)
+            end
+            if blueAvg > 0.05 then
+                local bx, by, bz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, lightOffX, 0.0, lightZ)
+                DrawLightWithRange(bx, by, bz, cR.light[1], cR.light[2], cR.light[3], range, maxIntensity * blueAvg)
+            end
         end
     end
 
     if isNone or not drawMesh then return end
 
     -- 2. エアロLEDバー寸法定義（マウント脚 + 薄型アルミ土台 + 面取り光学レンズ + トップキャップ）
-    local zFoot  = baseZ - (isCompact and 0.032 or 0.055) -- 車体・キャリアにしっかり差し込む脚の下端
-    local zBase  = baseZ                                  -- アルミシャーシ下端
-    local zLens0 = baseZ + (isCompact and 0.011 or 0.018)
-    local zLens1 = baseZ + h - (isCompact and 0.008 or 0.012)
-    local zTop   = baseZ + h
+    --    ピボット (lpx, lpy, lpz) からの相対ローカル座標で描画するため、角度変更時も全体が一貫して回転する
+    local zFoot  = -(isCompact and 0.032 or 0.055) -- 車体・キャリアにしっかり差し込む脚の下端
+    local zBase  = 0.0                              -- アルミシャーシ下端
+    local zLens0 = (isCompact and 0.011 or 0.018)
+    local zLens1 = h - (isCompact and 0.008 or 0.012)
+    local zTop   = h
 
     -- マウント脚（左右2本）
     local footW = isCompact and 0.016 or 0.032
     local footD = isCompact and 0.045 or 0.095
-    drawMountFoot(camX, camY, camZ, rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.72, cy, zFoot, zBase + 0.004, footW, footD)
-    drawMountFoot(camX, camY, camZ, rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.72, cy, zFoot, zBase + 0.004, footW, footD)
+    drawMountFoot(camX, camY, camZ, lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -hw * 0.72, 0.0, zFoot, zBase + 0.004, footW, footD)
+    drawMountFoot(camX, camY, camZ, lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  hw * 0.72, 0.0, zFoot, zBase + 0.004, footW, footD)
 
     -- コーナー面取り幅（八角形エアロシルエット）
     local bevX = hw * 0.84
@@ -421,76 +491,74 @@ local function renderRoofLightbar(
     local bTintB = lerpInt(cR.off[3], cR.on[3], bLv)
 
     -- レンズ外周8点（下段 zLens0 / 上段 zLens1）
-    -- Front: (-bevX, +hd) .. (+bevX, +hd)
-    -- Corner Left Front -> Left End: (-hw, +bevY) .. (-hw, -bevY)
-    local pFL0x, pFL0y, pFL0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy + hd, zLens0)
-    local pFL1x, pFL1y, pFL1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy + hd, zLens1)
-    local pFMl0x, pFMl0y, pFMl0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - midX, cy + hd, zLens0)
-    local pFMl1x, pFMl1y, pFMl1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - midX, cy + hd, zLens1)
-    local pFMr0x, pFMr0y, pFMr0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + midX, cy + hd, zLens0)
-    local pFMr1x, pFMr1y, pFMr1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + midX, cy + hd, zLens1)
-    local pFR0x, pFR0y, pFR0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy + hd, zLens0)
-    local pFR1x, pFR1y, pFR1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy + hd, zLens1)
+    local pFL0x, pFL0y, pFL0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -bevX,  hd, zLens0)
+    local pFL1x, pFL1y, pFL1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -bevX,  hd, zLens1)
+    local pFMl0x, pFMl0y, pFMl0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -midX,  hd, zLens0)
+    local pFMl1x, pFMl1y, pFMl1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -midX,  hd, zLens1)
+    local pFMr0x, pFMr0y, pFMr0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  midX,  hd, zLens0)
+    local pFMr1x, pFMr1y, pFMr1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  midX,  hd, zLens1)
+    local pFR0x, pFR0y, pFR0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  bevX,  hd, zLens0)
+    local pFR1x, pFR1y, pFR1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  bevX,  hd, zLens1)
 
-    local pBL0x, pBL0y, pBL0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy - hd, zLens0)
-    local pBL1x, pBL1y, pBL1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy - hd, zLens1)
-    local pBMl0x, pBMl0y, pBMl0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - midX, cy - hd, zLens0)
-    local pBMl1x, pBMl1y, pBMl1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - midX, cy - hd, zLens1)
-    local pBMr0x, pBMr0y, pBMr0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + midX, cy - hd, zLens0)
-    local pBMr1x, pBMr1y, pBMr1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + midX, cy - hd, zLens1)
-    local pBR0x, pBR0y, pBR0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy - hd, zLens0)
-    local pBR1x, pBR1y, pBR1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy - hd, zLens1)
+    local pBL0x, pBL0y, pBL0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -bevX, -hd, zLens0)
+    local pBL1x, pBL1y, pBL1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -bevX, -hd, zLens1)
+    local pBMl0x, pBMl0y, pBMl0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -midX, -hd, zLens0)
+    local pBMl1x, pBMl1y, pBMl1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -midX, -hd, zLens1)
+    local pBMr0x, pBMr0y, pBMr0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  midX, -hd, zLens0)
+    local pBMr1x, pBMr1y, pBMr1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  midX, -hd, zLens1)
+    local pBR0x, pBR0y, pBR0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  bevX, -hd, zLens0)
+    local pBR1x, pBR1y, pBR1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  bevX, -hd, zLens1)
 
-    local pLF0x, pLF0y, pLF0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw, cy + bevY, zLens0)
-    local pLF1x, pLF1y, pLF1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw, cy + bevY, zLens1)
-    local pLB0x, pLB0y, pLB0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw, cy - bevY, zLens0)
-    local pLB1x, pLB1y, pLB1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw, cy - bevY, zLens1)
+    local pLF0x, pLF0y, pLF0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -hw,  bevY, zLens0)
+    local pLF1x, pLF1y, pLF1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -hw,  bevY, zLens1)
+    local pLB0x, pLB0y, pLB0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -hw, -bevY, zLens0)
+    local pLB1x, pLB1y, pLB1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -hw, -bevY, zLens1)
 
-    local pRF0x, pRF0y, pRF0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw, cy + bevY, zLens0)
-    local pRF1x, pRF1y, pRF1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw, cy + bevY, zLens1)
-    local pRB0x, pRB0y, pRB0z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw, cy - bevY, zLens0)
-    local pRB1x, pRB1y, pRB1z = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw, cy - bevY, zLens1)
+    local pRF0x, pRF0y, pRF0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  hw,  bevY, zLens0)
+    local pRF1x, pRF1y, pRF1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  hw,  bevY, zLens1)
+    local pRB0x, pRB0y, pRB0z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  hw, -bevY, zLens0)
+    local pRB1x, pRB1y, pRB1z = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  hw, -bevY, zLens1)
 
     -- ベースアルミシャーシ（下段の引き締めフレーム）
-    local bFLx, bFLy, bFLz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy + hd, zBase)
-    local bFRx, bFRy, bFRz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy + hd, zBase)
-    local bBLx, bBLy, bBLz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX, cy - hd, zBase)
-    local bBRx, bBRy, bBRz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX, cy - hd, zBase)
-    drawSolidQuad(camX, camY, camZ,  fx,  fy,  fz, pFL0x, pFL0y, pFL0z, pFR0x, pFR0y, pFR0z, bFRx, bFRy, bFRz, bFLx, bFLy, bFLz, 22, 26, 33, 255)
-    drawSolidQuad(camX, camY, camZ, -fx, -fy, -fz, pBR0x, pBR0y, pBR0z, pBL0x, pBL0y, pBL0z, bBLx, bBLy, bBLz, bBRx, bBRy, bBRz, 22, 26, 33, 255)
+    local bFLx, bFLy, bFLz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -bevX,  hd, zBase)
+    local bFRx, bFRy, bFRz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  bevX,  hd, zBase)
+    local bBLx, bBLy, bBLz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -bevX, -hd, zBase)
+    local bBRx, bBRy, bBRz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  bevX, -hd, zBase)
+    drawSolidQuad(camX, camY, camZ,  lfx,  lfy,  lfz, pFL0x, pFL0y, pFL0z, pFR0x, pFR0y, pFR0z, bFRx, bFRy, bFRz, bFLx, bFLy, bFLz, 22, 26, 33, 255)
+    drawSolidQuad(camX, camY, camZ, -lfx, -lfy, -lfz, pBR0x, pBR0y, pBR0z, pBL0x, pBL0y, pBL0z, bBLx, bBLy, bBLz, bBRx, bBRy, bBRz, 22, 26, 33, 255)
 
     -- 前面 (+forward): 左赤光学レンズ / 中央ダークブリッジ / 右青光学レンズ
-    drawTexturedQuad(camX, camY, camZ, fx, fy, fz,
+    drawTexturedQuad(camX, camY, camZ, lfx, lfy, lfz,
         pFMl1x, pFMl1y, pFMl1z, pFL1x, pFL1y, pFL1z, pFL0x, pFL0y, pFL0z, pFMl0x, pFMl0y, pFMl0z,
         rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
-    drawSolidQuad(camX, camY, camZ, fx, fy, fz,
+    drawSolidQuad(camX, camY, camZ, lfx, lfy, lfz,
         pFMl1x, pFMl1y, pFMl1z, pFMr1x, pFMr1y, pFMr1z, pFMr0x, pFMr0y, pFMr0z, pFMl0x, pFMl0y, pFMl0z,
         24, 28, 36, 255)
-    drawTexturedQuad(camX, camY, camZ, fx, fy, fz,
+    drawTexturedQuad(camX, camY, camZ, lfx, lfy, lfz,
         pFR1x, pFR1y, pFR1z, pFMr1x, pFMr1y, pFMr1z, pFMr0x, pFMr0y, pFMr0z, pFR0x, pFR0y, pFR0z,
         bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
 
     -- 背面 (-forward): 左赤光学レンズ / 中央ダークブリッジ / 右青光学レンズ
-    drawTexturedQuad(camX, camY, camZ, -fx, -fy, -fz,
+    drawTexturedQuad(camX, camY, camZ, -lfx, -lfy, -lfz,
         pBL1x, pBL1y, pBL1z, pBMl1x, pBMl1y, pBMl1z, pBMl0x, pBMl0y, pBMl0z, pBL0x, pBL0y, pBL0z,
         rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
-    drawSolidQuad(camX, camY, camZ, -fx, -fy, -fz,
+    drawSolidQuad(camX, camY, camZ, -lfx, -lfy, -lfz,
         pBMl1x, pBMl1y, pBMl1z, pBMr1x, pBMr1y, pBMr1z, pBMr0x, pBMr0y, pBMr0z, pBMl0x, pBMl0y, pBMl0z,
         24, 28, 36, 255)
-    drawTexturedQuad(camX, camY, camZ, -fx, -fy, -fz,
+    drawTexturedQuad(camX, camY, camZ, -lfx, -lfy, -lfz,
         pBMr1x, pBMr1y, pBMr1z, pBR1x, pBR1y, pBR1z, pBR0x, pBR0y, pBR0z, pBMr0x, pBMr0y, pBMr0z,
         bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
 
     -- 左右コーナー面取り＆エンドレンズ（斜め45度アングルでエアロ形状を表現）
-    local nLFx, nLFy, nLFz = (-rx + fx) * 0.707, (-ry + fy) * 0.707, (-rz + fz) * 0.707
-    local nLBx, nLBy, nLBz = (-rx - fx) * 0.707, (-ry - fy) * 0.707, (-rz - fz) * 0.707
-    local nRFx, nRFy, nRFz = ( rx + fx) * 0.707, ( ry + fy) * 0.707, ( rz + fz) * 0.707
-    local nRBx, nRBy, nRBz = ( rx - fx) * 0.707, ( ry - fy) * 0.707, ( rz - fz) * 0.707
+    local nLFx, nLFy, nLFz = (-lrx + lfx) * 0.707, (-lry + lfy) * 0.707, (-lrz + lfz) * 0.707
+    local nLBx, nLBy, nLBz = (-lrx - lfx) * 0.707, (-lry - lfy) * 0.707, (-lrz - lfz) * 0.707
+    local nRFx, nRFy, nRFz = ( lrx + lfx) * 0.707, ( lry + lfy) * 0.707, ( lrz + lfz) * 0.707
+    local nRBx, nRBy, nRBz = ( lrx - lfx) * 0.707, ( lry - lfy) * 0.707, ( lrz - lfz) * 0.707
 
     drawTexturedQuad(camX, camY, camZ, nLFx, nLFy, nLFz,
         pFL1x, pFL1y, pFL1z, pLF1x, pLF1y, pLF1z, pLF0x, pLF0y, pLF0z, pFL0x, pFL0y, pFL0z,
         rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
-    drawTexturedQuad(camX, camY, camZ, -rx, -ry, -rz,
+    drawTexturedQuad(camX, camY, camZ, -lrx, -lry, -lrz,
         pLF1x, pLF1y, pLF1z, pLB1x, pLB1y, pLB1z, pLB0x, pLB0y, pLB0z, pLF0x, pLF0y, pLF0z,
         rTintR, rTintG, rTintB, 255, TEX_LB_LENS)
     drawTexturedQuad(camX, camY, camZ, nLBx, nLBy, nLBz,
@@ -500,7 +568,7 @@ local function renderRoofLightbar(
     drawTexturedQuad(camX, camY, camZ, nRFx, nRFy, nRFz,
         pRF1x, pRF1y, pRF1z, pFR1x, pFR1y, pFR1z, pFR0x, pFR0y, pFR0z, pRF0x, pRF0y, pRF0z,
         bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
-    drawTexturedQuad(camX, camY, camZ, rx, ry, rz,
+    drawTexturedQuad(camX, camY, camZ, lrx, lry, lrz,
         pRB1x, pRB1y, pRB1z, pRF1x, pRF1y, pRF1z, pRF0x, pRF0y, pRF0z, pRB0x, pRB0y, pRB0z,
         bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
     drawTexturedQuad(camX, camY, camZ, nRBx, nRBy, nRBz,
@@ -508,20 +576,20 @@ local function renderRoofLightbar(
         bTintR, bTintG, bTintB, 255, TEX_LB_LENS)
 
     -- トップアルミカバー（中央がわずかに盛り上がったエアロキャップ）
-    local tFLx, tFLy, tFLz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX * 0.94, cy + hd * 0.82, zTop)
-    local tFRx, tFRy, tFRz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX * 0.94, cy + hd * 0.82, zTop)
-    local tBLx, tBLy, tBLz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - bevX * 0.94, cy - hd * 0.82, zTop)
-    local tBRx, tBRy, tBRz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + bevX * 0.94, cy - hd * 0.82, zTop)
+    local tFLx, tFLy, tFLz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -bevX * 0.94,  hd * 0.82, zTop)
+    local tFRx, tFRy, tFRz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  bevX * 0.94,  hd * 0.82, zTop)
+    local tBLx, tBLy, tBLz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -bevX * 0.94, -hd * 0.82, zTop)
+    local tBRx, tBRy, tBRz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  bevX * 0.94, -hd * 0.82, zTop)
 
-    drawSolidQuad(camX, camY, camZ, ux, uy, uz, tFLx, tFLy, tFLz, tFRx, tFRy, tFRz, tBRx, tBRy, tBRz, tBLx, tBLy, tBLz, 26, 31, 40, 255)
+    drawSolidQuad(camX, camY, camZ, lux, luy, luz, tFLx, tFLy, tFLz, tFRx, tFRy, tFRz, tBRx, tBRy, tBRz, tBLx, tBLy, tBLz, 26, 31, 40, 255)
     -- 前後テーパー傾斜縁
-    drawSolidQuad(camX, camY, camZ, (fx + ux) * 0.7, (fy + uy) * 0.7, (fz + uz) * 0.7,
+    drawSolidQuad(camX, camY, camZ, (lfx + lux) * 0.7, (lfy + luy) * 0.7, (lfz + luz) * 0.7,
         tFLx, tFLy, tFLz, tFRx, tFRy, tFRz, pFR1x, pFR1y, pFR1z, pFL1x, pFL1y, pFL1z, 34, 40, 52, 255)
-    drawSolidQuad(camX, camY, camZ, (-fx + ux) * 0.7, (-fy + uy) * 0.7, (-fz + uz) * 0.7,
+    drawSolidQuad(camX, camY, camZ, (-lfx + lux) * 0.7, (-lfy + luy) * 0.7, (-lfz + luz) * 0.7,
         tBRx, tBRy, tBRz, tBLx, tBLy, tBLz, pBL1x, pBL1y, pBL1z, pBR1x, pBR1y, pBR1z, 34, 40, 52, 255)
     -- 左右トップ蓋
-    drawSolidQuad(camX, camY, camZ, ux, uy, uz, pLF1x, pLF1y, pLF1z, tFLx, tFLy, tFLz, tBLx, tBLy, tBLz, pLB1x, pLB1y, pLB1z, 22, 26, 34, 255)
-    drawSolidQuad(camX, camY, camZ, ux, uy, uz, tFRx, tFRy, tFRz, pRF1x, pRF1y, pRF1z, pRB1x, pRB1y, pRB1z, tBRx, tBRy, tBRz, 22, 26, 34, 255)
+    drawSolidQuad(camX, camY, camZ, lux, luy, luz, pLF1x, pLF1y, pLF1z, tFLx, tFLy, tFLz, tBLx, tBLy, tBLz, pLB1x, pLB1y, pLB1z, 22, 26, 34, 255)
+    drawSolidQuad(camX, camY, camZ, lux, luy, luz, tFRx, tFRy, tFRz, pRF1x, pRF1y, pRF1z, pRB1x, pRB1y, pRB1z, tBRx, tBRy, tBRz, 22, 26, 34, 255)
 
     -- 3. 点灯時の滑らかな3Dコロナ/ブルーム発光（左右2灯ずつ、わずかな位相差で波打つ輝き）
     if lightsOn then
@@ -529,25 +597,25 @@ local function renderRoofLightbar(
         local gs = isCompact and (cfgCompact.GlowScale or 0.55) or 1.0
         -- 左・外側
         if redOuter > 0.08 then
-            local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.68, cy, zMid)
+            local wx, wy, wz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -hw * 0.68, 0.0, zMid)
             drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42 * gs, 0.24 * gs, cL.glow[1], cL.glow[2], cL.glow[3], math_floor(195 * redOuter))
             drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16 * gs, 0.10 * gs, cL.core[1], cL.core[2], cL.core[3], math_floor(220 * redOuter))
         end
         -- 左・内側
         if redInner > 0.08 then
-            local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx - hw * 0.30, cy, zMid)
+            local wx, wy, wz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz, -hw * 0.30, 0.0, zMid)
             drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36 * gs, 0.20 * gs, cL.glow[1], cL.glow[2], cL.glow[3], math_floor(175 * redInner))
             drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14 * gs, 0.09 * gs, cL.core[1], cL.core[2], cL.core[3], math_floor(200 * redInner))
         end
         -- 右・内側
         if blueInner > 0.08 then
-            local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.30, cy, zMid)
+            local wx, wy, wz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  hw * 0.30, 0.0, zMid)
             drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.36 * gs, 0.20 * gs, cR.glow[1], cR.glow[2], cR.glow[3], math_floor(175 * blueInner))
             drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.14 * gs, 0.09 * gs, cR.core[1], cR.core[2], cR.core[3], math_floor(200 * blueInner))
         end
         -- 右・外側
         if blueOuter > 0.08 then
-            local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, cx + hw * 0.68, cy, zMid)
+            local wx, wy, wz = toWorld(lrx, lry, lrz, lfx, lfy, lfz, lux, luy, luz, lpx, lpy, lpz,  hw * 0.68, 0.0, zMid)
             drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.42 * gs, 0.24 * gs, cR.glow[1], cR.glow[2], cR.glow[3], math_floor(195 * blueOuter))
             drawGlowBillboard(wx, wy, wz, cFx, cFy, cFz, cRx, cRy, cRz, cUx, cUy, cUz, 0.16 * gs, 0.10 * gs, cR.core[1], cR.core[2], cR.core[3], math_floor(220 * blueOuter))
         end
@@ -573,6 +641,31 @@ local function resolveDecalTexture(dc, role)
     return decalTextureMap['white']
 end
 
+---中心ワールド座標と面基底 (T=右, B=上, N=法線) からデカールクワッドを描画
+local function drawDecalQuad(
+    camX, camY, camZ,
+    wx, wy, wz,
+    tx, ty, tz,
+    bx, by, bz,
+    nx, ny, nz,
+    hw, hh,
+    tex
+)
+    local htx, hty, htz = tx * hw, ty * hw, tz * hw
+    local hbx, hby, hbz = bx * hh, by * hh, bz * hh
+
+    local tlx, tly, tlz = wx - htx + hbx, wy - hty + hby, wz - htz + hbz
+    local trx, try_, trz = wx + htx + hbx, wy + hty + hby, wz + htz + hbz
+    local brx, bry, brz = wx + htx - hbx, wy + hty - hby, wz + htz - hbz
+    local blx, bly, blz = wx - htx - hbx, wy - hty - hby, wz - htz - hbz
+
+    drawTexturedQuad(
+        camX, camY, camZ, nx, ny, nz,
+        tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
+        255, 255, 255, 255, tex
+    )
+end
+
 local function renderPoliceDecals(
     camX, camY, camZ,
     rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,
@@ -586,7 +679,12 @@ local function renderPoliceDecals(
     local scale = tonumber(dc.scale) or 1.0
     local cfgDc = Config.Decals
 
-    -- 1. 左ドア (-right 向き: 左から見て 前が左・後ろが右 -> TL=+y, TR=-y)
+    -- 側面共通の角度（左右対称になるよう適用）
+    local sideTilt = tonumber(dc.sideTilt) or 0.0
+    local sideRoll = tonumber(dc.sideRoll) or 0.0
+    local sideYaw  = tonumber(dc.sideYaw)  or 0.0
+
+    -- 1. 左ドア (-right 向き: 左から見て 前が左・後ろが右 -> T=-F, B=U, N=-R)
     if dc.ld then
         local hw = (cfgDc.SideWidth or 0.88) * 0.5 * scale
         local hh = (cfgDc.SideHeight or 0.22) * 0.5 * scale
@@ -594,19 +692,37 @@ local function renderPoliceDecals(
         local cy = (dc.sideY or 0.0)
         local cz = 0.05 + (dc.sideZ or 0.0)
 
-        local tlx, tly, tlz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy + hw, cz + hh)
-        local trx, try_, trz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy - hw, cz + hh)
-        local brx, bry, brz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy - hw, cz - hh)
-        local blx, bly, blz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy + hw, cz - hh)
+        local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy, cz)
+        local tx, ty, tz = -fx, -fy, -fz
+        local bx, by, bz =  ux,  uy,  uz
+        local nx, ny, nz = -rx, -ry, -rz
 
-        drawTexturedQuad(
-            camX, camY, camZ, -rx, -ry, -rz,
-            tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
-            255, 255, 255, 255, tex
-        )
+        if sideYaw ~= 0.0 then
+            local c, s = math_cos(sideYaw * DEG2RAD), math_sin(sideYaw * DEG2RAD)
+            local ntx, nty, ntz = tx * c + nx * s, ty * c + ny * s, tz * c + nz * s
+            local nnx, nny, nnz = nx * c - tx * s, ny * c - ty * s, nz * c - tz * s
+            tx, ty, tz = ntx, nty, ntz
+            nx, ny, nz = nnx, nny, nnz
+        end
+        if sideTilt ~= 0.0 then
+            local c, s = math_cos(sideTilt * DEG2RAD), math_sin(sideTilt * DEG2RAD)
+            local nbx, nby, nbz = bx * c - nx * s, by * c - ny * s, bz * c - nz * s
+            local nnx, nny, nnz = nx * c + bx * s, ny * c + by * s, nz * c + bz * s
+            bx, by, bz = nbx, nby, nbz
+            nx, ny, nz = nnx, nny, nnz
+        end
+        if sideRoll ~= 0.0 then
+            local c, s = math_cos(sideRoll * DEG2RAD), math_sin(sideRoll * DEG2RAD)
+            local ntx, nty, ntz = tx * c - bx * s, ty * c - by * s, tz * c - bz * s
+            local nbx, nby, nbz = tx * s + bx * c, ty * s + by * c, tz * s + bz * c
+            tx, ty, tz = ntx, nty, ntz
+            bx, by, bz = nbx, nby, nbz
+        end
+
+        drawDecalQuad(camX, camY, camZ, wx, wy, wz, tx, ty, tz, bx, by, bz, nx, ny, nz, hw, hh, tex)
     end
 
-    -- 2. 右ドア (+right 向き: 右から見て 後ろが左・前が右 -> TL=-y, TR=+y)
+    -- 2. 右ドア (+right 向き: 右から見て 後ろが左・前が右 -> T=+F, B=U, N=+R)
     if dc.rd then
         local hw = (cfgDc.SideWidth or 0.88) * 0.5 * scale
         local hh = (cfgDc.SideHeight or 0.22) * 0.5 * scale
@@ -614,55 +730,88 @@ local function renderPoliceDecals(
         local cy = (dc.sideY or 0.0)
         local cz = 0.05 + (dc.sideZ or 0.0)
 
-        local tlx, tly, tlz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy - hw, cz + hh)
-        local trx, try_, trz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy + hw, cz + hh)
-        local brx, bry, brz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy + hw, cz - hh)
-        local blx, bly, blz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy - hw, cz - hh)
+        local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, lx, cy, cz)
+        local tx, ty, tz = fx, fy, fz
+        local bx, by, bz = ux, uy, uz
+        local nx, ny, nz = rx, ry, rz
 
-        drawTexturedQuad(
-            camX, camY, camZ, rx, ry, rz,
-            tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
-            255, 255, 255, 255, tex
-        )
+        if sideYaw ~= 0.0 then
+            local c, s = math_cos(sideYaw * DEG2RAD), math_sin(sideYaw * DEG2RAD)
+            local ntx, nty, ntz = tx * c - nx * s, ty * c - ny * s, tz * c - nz * s
+            local nnx, nny, nnz = nx * c + tx * s, ny * c + ty * s, nz * c + tz * s
+            tx, ty, tz = ntx, nty, ntz
+            nx, ny, nz = nnx, nny, nnz
+        end
+        if sideTilt ~= 0.0 then
+            local c, s = math_cos(sideTilt * DEG2RAD), math_sin(sideTilt * DEG2RAD)
+            local nbx, nby, nbz = bx * c - nx * s, by * c - ny * s, bz * c - nz * s
+            local nnx, nny, nnz = nx * c + bx * s, ny * c + by * s, nz * c + bz * s
+            bx, by, bz = nbx, nby, nbz
+            nx, ny, nz = nnx, nny, nnz
+        end
+        if sideRoll ~= 0.0 then
+            local c, s = math_cos(sideRoll * DEG2RAD), math_sin(sideRoll * DEG2RAD)
+            local ntx, nty, ntz = tx * c + bx * s, ty * c + by * s, tz * c + bz * s
+            local nbx, nby, nbz = -tx * s + bx * c, -ty * s + by * c, -tz * s + bz * c
+            tx, ty, tz = ntx, nty, ntz
+            bx, by, bz = nbx, nby, nbz
+        end
+
+        drawDecalQuad(camX, camY, camZ, wx, wy, wz, tx, ty, tz, bx, by, bz, nx, ny, nz, hw, hh, tex)
     end
 
-    -- 3. ボンネット (+up 向き、やや前傾: 正面から見て左から右へ読める -> TL=+x, TR=-x)
+    -- 3. ボンネット (+up 向き、基準前傾 + hoodPitch 調整 + hoodYaw 向き回転)
     if dc.hd then
         local hw = (cfgDc.HoodWidth or 0.78) * 0.5 * scale
         local hh = (cfgDc.HoodHeight or 0.195) * 0.5 * scale
         local cy = dims.max.y * 0.58 + (dc.hoodY or 0.0)
         local cz = dims.max.z * 0.34 + (dc.hoodZ or 0.0)
-        local slopeDrop = hh * 0.22 -- ボンネット傾斜に合わせる
 
-        local tlx, tly, tlz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,  hw, cy - hh, cz + slopeDrop)
-        local trx, try_, trz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -hw, cy - hh, cz + slopeDrop)
-        local brx, bry, brz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -hw, cy + hh, cz - slopeDrop)
-        local blx, bly, blz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,  hw, cy + hh, cz - slopeDrop)
+        local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, 0.0, cy, cz)
+        local pitchRad = HOOD_BASE_PITCH_RAD + (tonumber(dc.hoodPitch) or 0.0) * DEG2RAD
+        local cp, sp = math_cos(pitchRad), math_sin(pitchRad)
 
-        drawTexturedQuad(
-            camX, camY, camZ, ux, uy, uz,
-            tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
-            255, 255, 255, 255, tex
-        )
+        local tx, ty, tz = -rx, -ry, -rz
+        local bx, by, bz = -fx * cp + ux * sp, -fy * cp + uy * sp, -fz * cp + uz * sp
+        local nx, ny, nz =  fx * sp + ux * cp,  fy * sp + uy * cp,  fz * sp + uz * cp
+
+        local hoodYaw = tonumber(dc.hoodYaw) or 0.0
+        if hoodYaw ~= 0.0 then
+            local c, s = math_cos(hoodYaw * DEG2RAD), math_sin(hoodYaw * DEG2RAD)
+            local ntx, nty, ntz = tx * c + bx * s, ty * c + by * s, tz * c + bz * s
+            local nbx, nby, nbz = -tx * s + bx * c, -ty * s + by * c, -tz * s + bz * c
+            tx, ty, tz = ntx, nty, ntz
+            bx, by, bz = nbx, nby, nbz
+        end
+
+        drawDecalQuad(camX, camY, camZ, wx, wy, wz, tx, ty, tz, bx, by, bz, nx, ny, nz, hw, hh, tex)
     end
 
-    -- 4. リア (-forward 向き: 後ろから見て左が-x、右が+x -> TL=-x, TR=+x)
+    -- 4. リア (-forward 向き + rearPitch 傾斜角 + rearRoll 斜め回転)
     if dc.rr then
         local hw = (cfgDc.RearWidth or 0.62) * 0.5 * scale
         local hh = (cfgDc.RearHeight or 0.155) * 0.5 * scale
         local cy = dims.min.y - 0.025 - (dc.rearOut or 0.0)
         local cz = dims.max.z * 0.18 + (dc.rearZ or 0.0)
 
-        local tlx, tly, tlz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -hw, cy, cz + hh)
-        local trx, try_, trz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,  hw, cy, cz + hh)
-        local brx, bry, brz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz,  hw, cy, cz - hh)
-        local blx, bly, blz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, -hw, cy, cz - hh)
+        local wx, wy, wz = toWorld(rx, ry, rz, fx, fy, fz, ux, uy, uz, px, py, pz, 0.0, cy, cz)
+        local pitchRad = (tonumber(dc.rearPitch) or 0.0) * DEG2RAD
+        local cp, sp = math_cos(pitchRad), math_sin(pitchRad)
 
-        drawTexturedQuad(
-            camX, camY, camZ, -fx, -fy, -fz,
-            tlx, tly, tlz, trx, try_, trz, brx, bry, brz, blx, bly, blz,
-            255, 255, 255, 255, tex
-        )
+        local tx, ty, tz = rx, ry, rz
+        local bx, by, bz = ux * cp + fx * sp, uy * cp + fy * sp, uz * cp + fz * sp
+        local nx, ny, nz = -fx * cp + ux * sp, -fy * cp + uy * sp, -fz * cp + uz * sp
+
+        local rearRoll = tonumber(dc.rearRoll) or 0.0
+        if rearRoll ~= 0.0 then
+            local c, s = math_cos(rearRoll * DEG2RAD), math_sin(rearRoll * DEG2RAD)
+            local ntx, nty, ntz = tx * c + bx * s, ty * c + by * s, tz * c + bz * s
+            local nbx, nby, nbz = -tx * s + bx * c, -ty * s + by * c, -tz * s + bz * c
+            tx, ty, tz = ntx, nty, ntz
+            bx, by, bz = nbx, nby, nbz
+        end
+
+        drawDecalQuad(camX, camY, camZ, wx, wy, wz, tx, ty, tz, bx, by, bz, nx, ny, nz, hw, hh, tex)
     end
 end
 
@@ -688,11 +837,16 @@ local function ensurePropAttached(veh, lbOff)
     local ox = (lbOff and lbOff.x) or 0.0
     local oy = baseY + ((lbOff and lbOff.y) or 0.0)
     local oz = dims.max.z + marginZ + ((lbOff and lbOff.z) or 0.0)
+    local rotX = (lbOff and tonumber(lbOff.pitch)) or 0.0
+    local rotY = (lbOff and tonumber(lbOff.roll))  or 0.0
+    local rotZ = (lbOff and tonumber(lbOff.yaw))   or 0.0
 
     if entry and DoesEntityExist(entry.lb) then
-        if entry.ox ~= ox or entry.oy ~= oy or entry.oz ~= oz then
-            AttachEntityToEntity(entry.lb, veh, 0, ox, oy, oz, 0.0, 0.0, 0.0, false, false, false, false, 2, true)
+        if entry.ox ~= ox or entry.oy ~= oy or entry.oz ~= oz
+            or entry.rx ~= rotX or entry.ry ~= rotY or entry.rz ~= rotZ then
+            AttachEntityToEntity(entry.lb, veh, 0, ox, oy, oz, rotX, rotY, rotZ, false, false, false, false, 2, true)
             entry.ox, entry.oy, entry.oz = ox, oy, oz
+            entry.rx, entry.ry, entry.rz = rotX, rotY, rotZ
         end
         return
     end
@@ -708,10 +862,10 @@ local function ensurePropAttached(veh, lbOff)
     local prop = CreateObject(modelHash, coords.x, coords.y, coords.z + 2.0, false, false, false)
     SetEntityCollision(prop, false, false)
     SetEntityCompletelyDisableCollision(prop, true, false)
-    AttachEntityToEntity(prop, veh, 0, ox, oy, oz, 0.0, 0.0, 0.0, false, false, false, false, 2, true)
+    AttachEntityToEntity(prop, veh, 0, ox, oy, oz, rotX, rotY, rotZ, false, false, false, false, 2, true)
     SetModelAsNoLongerNeeded(modelHash)
 
-    attachedProps[veh] = { lb = prop, ox = ox, oy = oy, oz = oz }
+    attachedProps[veh] = { lb = prop, ox = ox, oy = oy, oz = oz, rx = rotX, ry = rotY, rz = rotZ }
 end
 
 local function cleanupProps(validSet)

@@ -222,11 +222,14 @@ Config.Lightbar = {
     LightRange = 14.0,     -- 周囲を照らす光の到達距離(m)
     LightIntensity = 3.2,  -- 光の最大強さ
 
-    -- 位置微調整の許容範囲（メートル）
+    -- 位置・角度微調整の許容範囲（位置: メートル / 角度: 度）
     OffsetLimits = {
-        x = { min = -0.35, max = 0.35 },
-        y = { min = -1.50, max = 1.50 },
-        z = { min = -0.60, max = 0.60 },
+        x     = { min = -0.35, max = 0.35 },
+        y     = { min = -1.50, max = 1.50 },
+        z     = { min = -0.60, max = 0.60 },
+        pitch = { min = -45,   max = 45 },
+        roll  = { min = -45,   max = 45 },
+        yaw   = { min = -180,  max = 180 },
     },
 }
 
@@ -269,16 +272,23 @@ Config.Decals = {
         scale = 0.35,
     },
 
-    -- スライダー調整範囲
+    -- スライダー調整範囲（位置: メートル / 角度: 度）
     Limits = {
-        scale   = { min = 0.25, max = 1.60 },
-        sideZ   = { min = -0.45, max = 0.45 },
-        sideY   = { min = -0.80, max = 0.80 },
-        sideOut = { min = -0.25, max = 0.25 },
-        hoodZ   = { min = -0.40, max = 0.40 },
-        hoodY   = { min = -0.70, max = 0.70 },
-        rearZ   = { min = -0.40, max = 0.40 },
-        rearOut = { min = -0.30, max = 0.30 },
+        scale     = { min = 0.25, max = 1.60 },
+        sideZ     = { min = -0.45, max = 0.45 },
+        sideY     = { min = -0.80, max = 0.80 },
+        sideOut   = { min = -0.25, max = 0.25 },
+        sideTilt  = { min = -45,   max = 45 },
+        sideRoll  = { min = -45,   max = 45 },
+        sideYaw   = { min = -45,   max = 45 },
+        hoodZ     = { min = -0.40, max = 0.40 },
+        hoodY     = { min = -0.70, max = 0.70 },
+        hoodPitch = { min = -60,   max = 60 },
+        hoodYaw   = { min = -180,  max = 180 },
+        rearZ     = { min = -0.40, max = 0.40 },
+        rearOut   = { min = -0.30, max = 0.30 },
+        rearPitch = { min = -60,   max = 60 },
+        rearRoll  = { min = -180,  max = 180 },
     },
 }
 

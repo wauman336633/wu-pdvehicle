@@ -15,18 +15,64 @@
     const $ = (id) => document.getElementById(id);
 
     const SLIDER_BINDINGS = [
-        { id: 'lb-x',      group: 'lb', key: 'x',       limGroup: 'lb', limKey: 'x' },
-        { id: 'lb-y',      group: 'lb', key: 'y',       limGroup: 'lb', limKey: 'y' },
-        { id: 'lb-z',      group: 'lb', key: 'z',       limGroup: 'lb', limKey: 'z' },
-        { id: 'dc-scale',  group: 'dc', key: 'scale',   limGroup: 'dc', limKey: 'scale' },
-        { id: 'dc-sideZ',  group: 'dc', key: 'sideZ',   limGroup: 'dc', limKey: 'sideZ' },
-        { id: 'dc-sideY',  group: 'dc', key: 'sideY',   limGroup: 'dc', limKey: 'sideY' },
-        { id: 'dc-sideOut',group: 'dc', key: 'sideOut', limGroup: 'dc', limKey: 'sideOut' },
-        { id: 'dc-hoodZ',  group: 'dc', key: 'hoodZ',   limGroup: 'dc', limKey: 'hoodZ' },
-        { id: 'dc-hoodY',  group: 'dc', key: 'hoodY',   limGroup: 'dc', limKey: 'hoodY' },
-        { id: 'dc-rearZ',  group: 'dc', key: 'rearZ',   limGroup: 'dc', limKey: 'rearZ' },
-        { id: 'dc-rearOut',group: 'dc', key: 'rearOut', limGroup: 'dc', limKey: 'rearOut' },
+        { id: 'lb-x',        group: 'lb', key: 'x',         limGroup: 'lb', limKey: 'x' },
+        { id: 'lb-y',        group: 'lb', key: 'y',         limGroup: 'lb', limKey: 'y' },
+        { id: 'lb-z',        group: 'lb', key: 'z',         limGroup: 'lb', limKey: 'z' },
+        { id: 'lb-pitch',    group: 'lb', key: 'pitch',     limGroup: 'lb', limKey: 'pitch',     unit: 'deg' },
+        { id: 'lb-roll',     group: 'lb', key: 'roll',      limGroup: 'lb', limKey: 'roll',      unit: 'deg' },
+        { id: 'lb-yaw',      group: 'lb', key: 'yaw',       limGroup: 'lb', limKey: 'yaw',       unit: 'deg' },
+        { id: 'dc-scale',    group: 'dc', key: 'scale',     limGroup: 'dc', limKey: 'scale' },
+        { id: 'dc-sideZ',    group: 'dc', key: 'sideZ',     limGroup: 'dc', limKey: 'sideZ' },
+        { id: 'dc-sideY',    group: 'dc', key: 'sideY',     limGroup: 'dc', limKey: 'sideY' },
+        { id: 'dc-sideOut',  group: 'dc', key: 'sideOut',   limGroup: 'dc', limKey: 'sideOut' },
+        { id: 'dc-sideTilt', group: 'dc', key: 'sideTilt',  limGroup: 'dc', limKey: 'sideTilt',  unit: 'deg' },
+        { id: 'dc-sideRoll', group: 'dc', key: 'sideRoll',  limGroup: 'dc', limKey: 'sideRoll',  unit: 'deg' },
+        { id: 'dc-sideYaw',  group: 'dc', key: 'sideYaw',   limGroup: 'dc', limKey: 'sideYaw',   unit: 'deg' },
+        { id: 'dc-hoodZ',    group: 'dc', key: 'hoodZ',     limGroup: 'dc', limKey: 'hoodZ' },
+        { id: 'dc-hoodY',    group: 'dc', key: 'hoodY',     limGroup: 'dc', limKey: 'hoodY' },
+        { id: 'dc-hoodPitch',group: 'dc', key: 'hoodPitch', limGroup: 'dc', limKey: 'hoodPitch', unit: 'deg' },
+        { id: 'dc-hoodYaw',  group: 'dc', key: 'hoodYaw',   limGroup: 'dc', limKey: 'hoodYaw',   unit: 'deg' },
+        { id: 'dc-rearZ',    group: 'dc', key: 'rearZ',     limGroup: 'dc', limKey: 'rearZ' },
+        { id: 'dc-rearOut',  group: 'dc', key: 'rearOut',   limGroup: 'dc', limKey: 'rearOut' },
+        { id: 'dc-rearPitch',group: 'dc', key: 'rearPitch', limGroup: 'dc', limKey: 'rearPitch', unit: 'deg' },
+        { id: 'dc-rearRoll', group: 'dc', key: 'rearRoll',  limGroup: 'dc', limKey: 'rearRoll',  unit: 'deg' },
     ];
+
+    function formatSliderValue(val, unit) {
+        if (unit === 'deg') {
+            return Math.round(val) + '°';
+        }
+        return val.toFixed(2);
+    }
+
+    function getSliderDefaultValue(b) {
+        if (b.id === 'dc-scale') {
+            return Number(state.defaults && state.defaults.dcScale) || 1.0;
+        }
+        return 0;
+    }
+
+    function updateSliderOutputUI(b, out, val) {
+        const defVal = getSliderDefaultValue(b);
+        const modified = Math.abs(val - defVal) > 1e-4;
+        out.textContent = formatSliderValue(val, b.unit);
+        out.classList.toggle('is-modified', modified);
+        out.title = t('ui_slider_reset_tip');
+    }
+
+    function getSnapThreshold(b, input) {
+        const min = Number(input.min);
+        const max = Number(input.max);
+        if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return 0;
+        const span = max - min;
+        if (b.unit === 'deg') {
+            return span >= 300 ? 4 : 2;
+        }
+        const step = Number(input.step) || 0.01;
+        // ステップ数が多いスライダーのみ、ごく狭い中央デッドゾーンで吸着（矢印キー時は非適用）
+        if (span / step < 60) return 0;
+        return Math.min(0.03, Math.max(step * 1.5, span * 0.02));
+    }
 
     const CHECKBOX_BINDINGS = [
         { id: 'chk-dc-ld', key: 'ld' },
@@ -257,8 +303,10 @@
         });
         const isNone = style === 'none';
         const sliders = $('lb-sliders');
+        const angleTune = $('lb-angle-tune');
         const note = $('lb-none-note');
         if (sliders) sliders.classList.toggle('hidden', isNone);
+        if (angleTune) angleTune.classList.toggle('hidden', isNone);
         if (note) note.classList.toggle('hidden', !isNone);
     }
 
@@ -272,9 +320,17 @@
                 input.min = String(lim.min);
                 input.max = String(lim.max);
             }
+            const min = Number(input.min);
+            const max = Number(input.max);
+            const defVal = getSliderDefaultValue(b);
+            const wrap = input.parentElement;
+            if (wrap && wrap.classList.contains('slider-track-wrap') && Number.isFinite(min) && Number.isFinite(max) && max > min) {
+                const pct = Math.max(0, Math.min(100, ((defVal - min) / (max - min)) * 100));
+                wrap.style.setProperty('--zero-pct', pct.toFixed(2) + '%');
+            }
             const val = Number(state.config[b.group][b.key] || 0);
             input.value = String(val);
-            out.textContent = val.toFixed(2);
+            updateSliderOutputUI(b, out, val);
         });
 
         CHECKBOX_BINDINGS.forEach((c) => {
@@ -295,12 +351,60 @@
             const input = $('sl-' + b.id);
             const out = $('val-' + b.id);
             if (!input || !out) return;
+
+            // 中央（基準値）マーカー用のラッパーを自動生成
+            if (input.parentElement && !input.parentElement.classList.contains('slider-track-wrap')) {
+                const wrap = document.createElement('span');
+                wrap.className = 'slider-track-wrap';
+                const mark = document.createElement('span');
+                mark.className = 'slider-zero-mark';
+                input.parentElement.insertBefore(wrap, input);
+                wrap.appendChild(mark);
+                wrap.appendChild(input);
+            }
+
+            let isPointerDragging = false;
+            const endDrag = () => { isPointerDragging = false; };
+            input.addEventListener('pointerdown', () => {
+                isPointerDragging = true;
+                window.addEventListener('pointerup', endDrag, { once: true });
+                window.addEventListener('pointercancel', endDrag, { once: true });
+            });
+            input.addEventListener('blur', endDrag);
+
+            const resetSingle = () => {
+                if (!state.config) return;
+                const defVal = getSliderDefaultValue(b);
+                state.config[b.group][b.key] = defVal;
+                input.value = String(defVal);
+                updateSliderOutputUI(b, out, defVal);
+                schedulePreview();
+            };
+
             input.addEventListener('input', () => {
                 if (!state.config) return;
-                const v = Number(input.value);
+                let v = Number(input.value);
+                if (isPointerDragging) {
+                    const defVal = getSliderDefaultValue(b);
+                    const thresh = getSnapThreshold(b, input);
+                    if (thresh > 0 && Math.abs(v - defVal) <= thresh) {
+                        v = defVal;
+                        input.value = String(v);
+                    }
+                }
                 state.config[b.group][b.key] = v;
-                out.textContent = v.toFixed(2);
+                updateSliderOutputUI(b, out, v);
                 schedulePreview();
+            });
+
+            // スライダーのダブルクリック or 数値クリックでその項目だけ基準値へ一発リセット
+            input.addEventListener('dblclick', (e) => {
+                e.preventDefault();
+                resetSingle();
+            });
+            out.addEventListener('click', (e) => {
+                e.preventDefault();
+                resetSingle();
             });
         });
 
@@ -334,15 +438,22 @@
         $('btn-reset').addEventListener('click', () => {
             if (!state.config) return;
             const currentStyle = (state.config.lb && state.config.lb.style) || 'standard';
-            state.config.lb = { style: currentStyle, x: 0, y: 0, z: 0 };
+            state.config.lb = { style: currentStyle, x: 0, y: 0, z: 0, pitch: 0, roll: 0, yaw: 0 };
             state.config.dc.scale = Number(state.defaults && state.defaults.dcScale) || 1.0;
             state.config.dc.sideZ = 0;
             state.config.dc.sideY = 0;
             state.config.dc.sideOut = 0;
+            state.config.dc.sideTilt = 0;
+            state.config.dc.sideRoll = 0;
+            state.config.dc.sideYaw = 0;
             state.config.dc.hoodZ = 0;
             state.config.dc.hoodY = 0;
+            state.config.dc.hoodPitch = 0;
+            state.config.dc.hoodYaw = 0;
             state.config.dc.rearZ = 0;
             state.config.dc.rearOut = 0;
+            state.config.dc.rearPitch = 0;
+            state.config.dc.rearRoll = 0;
             syncControlsFromConfig(null);
             schedulePreview();
         });
