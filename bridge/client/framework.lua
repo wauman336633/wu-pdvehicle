@@ -36,13 +36,23 @@ local function normalizeQBPlayerData(pd)
 
     local job = pd.job or {}
     local gradeLevel = 0
+    local jobIsBoss = job.isboss == true
     if type(job.grade) == 'table' then
         gradeLevel = tonumber(job.grade.level) or 0
+        if job.grade.isboss == true then jobIsBoss = true end
     else
         gradeLevel = tonumber(job.grade) or 0
     end
 
-    local money = pd.money or {}
+    local gang = pd.gang or {}
+    local gangGradeLevel = 0
+    local gangIsBoss = gang.isboss == true
+    if type(gang.grade) == 'table' then
+        gangGradeLevel = tonumber(gang.grade.level) or 0
+        if gang.grade.isboss == true then gangIsBoss = true end
+    else
+        gangGradeLevel = tonumber(gang.grade) or 0
+    end
 
     local jobs = {}
     if type(pd.jobs) == 'table' then
@@ -57,6 +67,8 @@ local function normalizeQBPlayerData(pd)
         jobs[job.name:lower()] = gradeLevel
     end
 
+    local money = pd.money or {}
+
     return {
         identifier = pd.citizenid or tostring(GetPlayerServerId(PlayerId())),
         name = fullName,
@@ -64,7 +76,14 @@ local function normalizeQBPlayerData(pd)
             name = job.name or 'unemployed',
             label = job.label or 'Unemployed',
             grade = gradeLevel,
-            onduty = job.onduty ~= false,
+            onduty = (job.onduty == true or job.onduty == 1),
+            isboss = jobIsBoss,
+        },
+        gang = {
+            name = gang.name or 'none',
+            label = gang.label or 'No Gang',
+            grade = gangGradeLevel,
+            isboss = gangIsBoss,
         },
         jobs = jobs,
         money = {
@@ -101,6 +120,13 @@ local function normalizeESXPlayerData(pd)
             label = job.label or 'Unemployed',
             grade = jobGrade,
             onduty = true,
+            isboss = (job.grade_name == 'boss'),
+        },
+        gang = {
+            name = 'none',
+            label = 'No Gang',
+            grade = 0,
+            isboss = false,
         },
         jobs = jobs,
         money = {
@@ -121,6 +147,13 @@ local function getStandalonePlayerData()
             label = 'Unemployed',
             grade = 0,
             onduty = true,
+            isboss = false,
+        },
+        gang = {
+            name = 'none',
+            label = 'No Gang',
+            grade = 0,
+            isboss = false,
         },
         jobs = { unemployed = 0 },
         money = {
@@ -131,7 +164,7 @@ local function getStandalonePlayerData()
 end
 
 ---クライアント側のプレイヤーデータを正規化形式で取得する
----@return table playerData `{ identifier, name, job = { name, label, grade, onduty }, money = { cash, bank } }`
+---@return table playerData `{ identifier, name, job, gang, jobs, money }`
 function Bridge.Framework.GetPlayerData()
     local fw = Bridge.FrameworkName or 'standalone'
 

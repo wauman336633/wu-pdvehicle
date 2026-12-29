@@ -139,34 +139,67 @@ function Bridge.Framework.GetPlayerInfo(source)
 
         local money = pd.money or {}
 
-        local jobs = {}
-        if type(pd.jobs) == 'table' then
-            for jName, jGrade in pairs(pd.jobs) do
-                if type(jName) == 'string' then
-                    local g = type(jGrade) == 'table' and tonumber(jGrade.level) or tonumber(jGrade) or 0
-                    jobs[jName:lower()] = g
-                end
-            end
-        end
-        if fw == 'qbx' and Bridge.ResourceState('qbx_core') then
-            local gOk, groups = pcall(function()
-                return exports.qbx_core:GetGroups(source)
-            end)
+        -- マルチジョブ保有リスト（配列: UI向け）と高速参照マップ（{ [lowerJobName] = grade }）を両方構築
+        local jobsMap = {}
+        local heldJobs = {}
+        local rawJobsMap = type(pd.jobs) == 'table' and pd.jobs or {}
+        local sharedJobs = nil
+        if Bridge.ResourceState('qbx_core') then
+            local okJ, jDefs = pcall(function() return exports.qbx_core:GetJobs() end)
+            if okJ and type(jDefs) == 'table' then sharedJobs = jDefs end
+            local gOk, groups = pcall(function() return exports.qbx_core:GetGroups(source) end)
             if gOk and type(groups) == 'table' then
                 for gName, gGrade in pairs(groups) do
                     if type(gName) == 'string' then
-                        local key = gName:lower()
-                        local g = tonumber(gGrade) or 0
-                        if jobs[key] == nil or g > jobs[key] then
-                            jobs[key] = g
+                        local lk = gName:lower()
+                        local gl = math.floor(tonumber(gGrade) or 0)
+                        if jobsMap[lk] == nil or gl > jobsMap[lk] then
+                            jobsMap[lk] = gl
                         end
                     end
                 end
             end
         end
-        if type(job.name) == 'string' and job.name ~= '' then
-            jobs[job.name:lower()] = gradeLevel
+
+        local primaryJobName = tostring(job.name or 'unemployed'):lower()
+        local seenHeld = {}
+        for jName, gLvl in pairs(rawJobsMap) do
+            if type(jName) == 'string' then
+                local lk = jName:lower()
+                local gl = type(gLvl) == 'table' and math.floor(tonumber(gLvl.level) or 0) or math.floor(tonumber(gLvl) or 0)
+                if jobsMap[lk] == nil or gl > jobsMap[lk] then
+                    jobsMap[lk] = gl
+                end
+                if lk ~= '' and lk ~= 'unemployed' and not seenHeld[lk] then
+                    seenHeld[lk] = true
+                    local def = sharedJobs and sharedJobs[lk]
+                    local gDef = def and def.grades and (def.grades[gl] or def.grades[tostring(gl)])
+                    heldJobs[#heldJobs + 1] = {
+                        name = lk,
+                        label = (def and def.label) or lk,
+                        grade = gl,
+                        gradeName = (gDef and gDef.name) or ('G' .. gl),
+                        isPrimary = (lk == primaryJobName),
+                    }
+                end
+            end
         end
+        if primaryJobName ~= '' then
+            jobsMap[primaryJobName] = gradeLevel
+        end
+        if primaryJobName ~= 'unemployed' and not seenHeld[primaryJobName] then
+            heldJobs[#heldJobs + 1] = {
+                name = primaryJobName,
+                label = job.label or primaryJobName,
+                grade = gradeLevel,
+                gradeName = gradeName ~= '' and gradeName or ('G' .. gradeLevel),
+                isPrimary = true,
+            }
+        end
+        table.sort(heldJobs, function(a, b)
+            if a.isPrimary ~= b.isPrimary then return a.isPrimary end
+            return a.label < b.label
+        end)
 
         return {
             source = source,
@@ -177,9 +210,10 @@ function Bridge.Framework.GetPlayerInfo(source)
                 label = job.label or 'Unemployed',
                 grade = gradeLevel,
                 gradeName = gradeName,
-                onduty = job.onduty ~= false,
+                onduty = (job.onduty == true or job.onduty == 1),
             },
-            jobs = jobs,
+            jobs = heldJobs,
+            jobsMap = jobsMap,
             gang = {
                 name = gang.name or 'none',
                 label = gang.label or 'No Gang',
@@ -196,7 +230,18 @@ function Bridge.Framework.GetPlayerInfo(source)
         local name = (player.getName and player.getName()) or GetPlayerName(source) or 'Unknown'
         local jobName = job.name or 'unemployed'
         local jobGrade = tonumber(job.grade) or 0
-        local jobs = { [tostring(jobName):lower()] = jobGrade }
+        local jobGradeName = tostring(job.grade_label or job.grade_name or '')
+        local jobsMap = { [tostring(jobName):lower()] = jobGrade }
+        local heldJobs = {}
+        if tostring(jobName):lower() ~= 'unemployed' then
+            heldJobs[1] = {
+                name = tostring(jobName):lower(),
+                label = job.label or jobName,
+                grade = jobGrade,
+                gradeName = jobGradeName ~= '' and jobGradeName or ('G' .. jobGrade),
+                isPrimary = true,
+            }
+        end
 
         return {
             source = source,
@@ -206,10 +251,11 @@ function Bridge.Framework.GetPlayerInfo(source)
                 name = jobName,
                 label = job.label or 'Unemployed',
                 grade = jobGrade,
-                gradeName = tostring(job.grade_label or job.grade_name or ''),
+                gradeName = jobGradeName,
                 onduty = true,
             },
-            jobs = jobs,
+            jobs = heldJobs,
+            jobsMap = jobsMap,
             gang = {
                 name = 'none',
                 label = 'No Gang',
@@ -524,6 +570,7 @@ function Bridge.Framework.GetOnlinePlayers()
                 identifier = (info and info.identifier) or ('player:%d'):format(src),
                 job = jobData.label or 'Unemployed',
                 jobData = jobData,
+                jobsData = (info and info.jobs) or {},
                 gangData = gangData,
             }
         end
@@ -732,6 +779,79 @@ function Bridge.Framework.SetJob(source, jobName, gradeLevel)
     return false
 end
 
+---マルチジョブ：プレイヤーの保有ジョブ枠に追加（主職は維持）
+---@param source number
+---@param jobName string
+---@param gradeLevel number
+---@return boolean ok, string? errCode
+function Bridge.Framework.AddJob(source, jobName, gradeLevel)
+    source = tonumber(source)
+    gradeLevel = math.floor(tonumber(gradeLevel) or 0)
+    if not source or not jobName or jobName == '' or jobName == 'unemployed' then
+        return false, 'error_invalid_job'
+    end
+
+    if Bridge.FrameworkName == 'qbx' and Bridge.ResourceState('qbx_core') then
+        local citizenid = Bridge.Framework.GetIdentifier(source)
+        if not citizenid then return false, 'error_invalid_player' end
+        local ok, res, errObj = pcall(function()
+            return exports.qbx_core:AddPlayerToJob(citizenid, jobName, gradeLevel)
+        end)
+        if ok and res == true then
+            return true, nil
+        end
+        if type(errObj) == 'table' and errObj.code == 'max_jobs' then
+            return false, 'error_max_jobs_reached'
+        end
+        return false, 'error_invalid_job'
+    end
+
+    -- 非Qbox環境は通常SetJobへフォールバック
+    return Bridge.Framework.SetJob(source, jobName, gradeLevel), nil
+end
+
+---マルチジョブ：プレイヤーの保有ジョブから指定ジョブを削除
+---@param source number
+---@param jobName string
+---@return boolean ok
+function Bridge.Framework.RemoveJob(source, jobName)
+    source = tonumber(source)
+    if not source or not jobName or jobName == '' or jobName == 'unemployed' then
+        return false
+    end
+
+    if Bridge.FrameworkName == 'qbx' and Bridge.ResourceState('qbx_core') then
+        local citizenid = Bridge.Framework.GetIdentifier(source)
+        if not citizenid then return false end
+        local ok, res = pcall(function()
+            return exports.qbx_core:RemovePlayerFromJob(citizenid, jobName)
+        end)
+        return ok and res == true
+    end
+
+    return Bridge.Framework.SetJob(source, 'unemployed', 0)
+end
+
+---マルチジョブ：保有済みジョブを主職へ切替
+---@param source number
+---@param jobName string
+---@return boolean ok
+function Bridge.Framework.SetPrimaryJob(source, jobName)
+    source = tonumber(source)
+    if not source or not jobName or jobName == '' then return false end
+
+    if Bridge.FrameworkName == 'qbx' and Bridge.ResourceState('qbx_core') then
+        local citizenid = Bridge.Framework.GetIdentifier(source)
+        if not citizenid then return false end
+        local ok, res = pcall(function()
+            return exports.qbx_core:SetPlayerPrimaryJob(citizenid, jobName)
+        end)
+        return ok and res == true
+    end
+
+    return Bridge.Framework.SetJob(source, jobName, 0)
+end
+
 ---プレイヤーのジョブ出勤状態（OnDuty）を切り替える
 ---@param source number サーバーID
 ---@param onDuty boolean 出勤状態
@@ -907,10 +1027,18 @@ function Bridge.Framework.GetPlayerJobs(source)
     if not info then return {}, nil end
 
     local jobs = {}
-    if type(info.jobs) == 'table' then
+    if type(info.jobsMap) == 'table' then
+        for k, v in pairs(info.jobsMap) do
+            if type(k) == 'string' then
+                jobs[k:lower()] = tonumber(v) or 0
+            end
+        end
+    elseif type(info.jobs) == 'table' then
         for k, v in pairs(info.jobs) do
             if type(k) == 'string' then
                 jobs[k:lower()] = tonumber(v) or 0
+            elseif type(v) == 'table' and type(v.name) == 'string' then
+                jobs[v.name:lower()] = tonumber(v.grade) or 0
             end
         end
     end

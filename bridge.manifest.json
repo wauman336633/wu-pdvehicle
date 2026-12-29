@@ -1,0 +1,13 @@
+{
+  "mode": "managed",
+  "syncLocaleInit": true,
+  "modules": [
+    "init",
+    "callback",
+    "client_framework",
+    "client_ui",
+    "server_framework",
+    "server_storage"
+  ],
+  "keepCustom": []
+}

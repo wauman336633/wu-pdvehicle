@@ -2,8 +2,9 @@
 -- wu-pdvehicle | Server Main (In-Memory Cache + Auto-Migrate SQL/KVP + StateBag)
 -- ============================================================================
 
-local pdCache = {}       -- [normPlate] = record
-local playerCooldown = {} -- [source] = timestamp (ms)
+local pdCache = {}            -- [normPlate] = record
+local playerCooldown = {}     -- [source] = timestamp (ms)
+local pendingSyncEntities = {} -- [entity] = true (重複リトライ防止)
 local sqlReady = false
 local storageReady = false
 
@@ -751,13 +752,48 @@ RegisterNetEvent('wu-pdvehicle:server:setLiveState', function(netId, action)
     st:set('wu_pdveh_live', { l = lights, s = siren, t = tone, mem = nil }, true)
 end)
 
----サードパーティガレージ等でプレート設定が遅れた場合のワンショット同期フォールバック
+---車両スポーン直後やプレート遅延反映に備えた段階的リトライ同期
+---@param entity number
+---@param delays? number[]
+local function scheduleVehicleSync(entity, delays)
+    if not storageReady or not next(pdCache) then return end
+    if not entity or entity == 0 or not DoesEntityExist(entity) then return end
+    if GetEntityType(entity) ~= 2 then return end
+    if Entity(entity).state.wu_pdveh then return end
+    if pendingSyncEntities[entity] then return end
+
+    pendingSyncEntities[entity] = true
+    local steps = delays or { 150, 600, 1500, 3000 }
+
+    CreateThread(function()
+        local elapsed = 0
+        for i = 1, #steps do
+            local target = steps[i]
+            local waitMs = target - elapsed
+            if waitMs > 0 then
+                Wait(waitMs)
+                elapsed = target
+            end
+            if not DoesEntityExist(entity) then break end
+            if Entity(entity).state.wu_pdveh then break end
+            if applyStateToVehicle(entity) then break end
+        end
+        pendingSyncEntities[entity] = nil
+    end)
+end
+
+---サードパーティガレージ等でプレート設定が遅れた場合の同期フォールバック
 RegisterNetEvent('wu-pdvehicle:server:requestSync', function(netId)
-    if type(netId) ~= 'number' or not storageReady then return end
+    if type(netId) ~= 'number' or not storageReady or not next(pdCache) then return end
     local veh = NetworkGetEntityFromNetworkId(netId)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    if GetEntityType(veh) ~= 2 then return end
     if Entity(veh).state.wu_pdveh then return end
-    applyStateToVehicle(veh)
+
+    if not applyStateToVehicle(veh) then
+        -- クライアント側 SetVehicleNumberPlateText のサーバー反映遅延に備えて短時間だけ再照合
+        scheduleVehicleSync(veh, { 350, 1000 })
+    end
 end)
 
 -- ============================================================================
@@ -768,21 +804,19 @@ end)
 AddEventHandler('qbx_garages:server:vehicleSpawned', function(veh)
     if not storageReady then return end
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
-    applyStateToVehicle(veh)
+    if not applyStateToVehicle(veh) then
+        scheduleVehicleSync(veh, { 250, 900 })
+    end
 end)
 
 -- 2. 汎用 OneSync 車両生成フック（他社ガレージ・リログ後スポーンも自動復元）
 AddEventHandler('entityCreated', function(entity)
-    if not storageReady then return end
+    if not storageReady or not next(pdCache) then return end
     if not entity or entity == 0 or not DoesEntityExist(entity) then return end
     if GetEntityType(entity) ~= 2 then return end
 
-    -- プレートが設定されるまで150msだけ待機してO(1)キャッシュ照合
-    SetTimeout(150, function()
-        if DoesEntityExist(entity) and not Entity(entity).state.wu_pdveh then
-            applyStateToVehicle(entity)
-        end
-    end)
+    -- 他社ガレージの遅延プレート適用・レプリケーション遅延まで段階的に照合（成功次第即終了）
+    scheduleVehicleSync(entity, { 150, 600, 1500, 3000 })
 end)
 
 -- 3. 起動時ロード＆既存車両への再適用（ensure / restart wu-pdvehicle 時も即復元）

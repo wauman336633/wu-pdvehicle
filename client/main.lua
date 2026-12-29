@@ -11,9 +11,14 @@ local editingRole = Config.GetDefaultRoleId()
 local editingAvailableRoles = {}
 local editingTestLights = false
 
-local syncedNetIds = {} -- サーバーへの重複sync問い合わせ防止キャッシュ
-local paintAppliedNet = {} -- [netId] = paintPresetId
-local exitWatchVeh = 0 -- 降車検知スレッド（点灯中の自車のみ監視、通常0ms）
+local syncAttempts = {}    -- [vehHandle] = { plate = string, lastAt = ms, tries = number }
+local paintAppliedVeh = {} -- [vehHandle] = paintPresetId
+local exitWatchVeh = 0     -- 降車検知スレッド（点灯中の自車のみ監視、通常0ms）
+
+local function normalizePlate(plate)
+    if type(plate) ~= 'string' then return '' end
+    return plate:upper():gsub('%s+', '')
+end
 
 -- ============================================================================
 -- ペイント取得・適用・元色復元（ナンバープレートは絶対に触らない）
@@ -499,7 +504,7 @@ RegisterNUICallback('save', function(data, cb)
     local savedRoleDef = Config.GetRoleConfig(res.role or editingRole)
     local notifyKey = (savedRoleDef and savedRoleDef.notifySavedKey) or 'notify_saved'
     applyPaintPreset(veh, payload.paint, editingOrigPaint)
-    paintAppliedNet[netId] = payload.paint
+    paintAppliedVeh[veh] = payload.paint
     Bridge.UI.Notify(L(notifyKey), 'success')
     closePanel(false)
     PdRenderer.RefreshPool()
@@ -528,7 +533,7 @@ RegisterNUICallback('disable', function(_, cb)
     if orig then
         restoreVehiclePaint(veh, orig)
     end
-    paintAppliedNet[netId] = nil
+    paintAppliedVeh[veh] = nil
 
     local removedRoleDef = Config.GetRoleConfig(res.role or editingRole)
     local notifyKey = (removedRoleDef and removedRoleDef.notifyDisabledKey) or 'notify_disabled'
@@ -621,14 +626,15 @@ local function getEntityFromBagName(bagName)
 end
 
 AddStateBagChangeHandler('wu_pdveh', nil, function(bagName, _, value)
-    local veh, netId = getEntityFromBagName(bagName)
+    local veh = getEntityFromBagName(bagName)
     if veh ~= 0 and DoesEntityExist(veh) and type(value) == 'table' and value.e == true then
-        if value.paint and value.paint ~= 'original' and NetworkHasControlOfEntity(veh) and paintAppliedNet[netId] ~= value.paint then
+        syncAttempts[veh] = nil
+        if value.paint and value.paint ~= 'original' and NetworkHasControlOfEntity(veh) and paintAppliedVeh[veh] ~= value.paint then
             applyPaintPreset(veh, value.paint, nil)
-            paintAppliedNet[netId] = value.paint
+            paintAppliedVeh[veh] = value.paint
         end
-    elseif netId then
-        paintAppliedNet[netId] = nil
+    elseif veh ~= 0 then
+        paintAppliedVeh[veh] = nil
     end
     PdRenderer.RefreshPool()
 end)
@@ -693,6 +699,75 @@ AddStateBagChangeHandler('wu_pdveh_live', nil, function(bagName, _, value)
     PdRenderer.RefreshPool()
 end)
 
+---未同期車両（NetID再利用・遅延プレート適用・ワープ乗車対応）を安全にサーバーへ照合依頼する
+---@param veh number
+local function maybeRequestVehicleSync(veh)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    if Entity(veh).state.wu_pdveh then
+        syncAttempts[veh] = nil
+        return
+    end
+    if not NetworkGetEntityIsNetworked(veh) then return end
+
+    local netId = NetworkGetNetworkIdFromEntity(veh)
+    if not netId or netId == 0 then return end
+
+    local plate = normalizePlate(GetVehicleNumberPlateText(veh))
+    if plate == '' then return end
+
+    local now = GetGameTimer()
+    local entry = syncAttempts[veh]
+
+    -- プレートまたはNetIDが変化した（例: 仮プレート -> ガレージ本来のプレート / ハンドル再利用）場合は即リセット
+    if not entry or entry.plate ~= plate or entry.netId ~= netId then
+        syncAttempts[veh] = { plate = plate, netId = netId, lastAt = now, tries = 1 }
+        TriggerServerEvent('wu-pdvehicle:server:requestSync', netId)
+        return
+    end
+
+    -- 同一プレートのまま未同期の場合は 1.5 秒間隔で最大 3 回まで再確認（サーバー反映遅延吸収）
+    if entry.tries < 3 and (now - entry.lastAt) >= 1500 then
+        entry.tries = entry.tries + 1
+        entry.lastAt = now
+        TriggerServerEvent('wu-pdvehicle:server:requestSync', netId)
+    end
+end
+
+---削除済み車両のクライアントキャッシュを解放し、未同期の乗車車両／近距離ガレージ車両を自動補完する
+local function scanAndSyncNearbyVehicles()
+    for veh, _ in pairs(syncAttempts) do
+        if not DoesEntityExist(veh) then
+            syncAttempts[veh] = nil
+        end
+    end
+    for veh, _ in pairs(paintAppliedVeh) do
+        if not DoesEntityExist(veh) then
+            paintAppliedVeh[veh] = nil
+        end
+    end
+
+    local ped = PlayerPedId()
+    local myVeh = GetVehiclePedIsIn(ped, false)
+    if myVeh ~= 0 and DoesEntityExist(myVeh) then
+        maybeRequestVehicleSync(myVeh)
+    end
+
+    -- 車外スポーン型ガレージ対応: 半径25m以内のミッション生成車両（NPC車除外）のみプレート確認
+    local pCoords = GetEntityCoords(ped)
+    local px, py, pz = pCoords.x, pCoords.y, pCoords.z
+    local vehicles = GetGamePool('CVehicle')
+    for i = 1, #vehicles do
+        local veh = vehicles[i]
+        if veh ~= myVeh and DoesEntityExist(veh) and not Entity(veh).state.wu_pdveh and IsEntityAMissionEntity(veh) then
+            local vPos = GetEntityCoords(veh)
+            local dx, dy, dz = vPos.x - px, vPos.y - py, vPos.z - pz
+            if (dx * dx + dy * dy + dz * dz) <= 625.0 then
+                maybeRequestVehicleSync(veh)
+            end
+        end
+    end
+end
+
 -- 乗車イベント駆動（プレート遅延復元 ＋ 降車前に点灯していたPD状態の自動復帰）
 AddEventHandler('gameEventTriggered', function(name, args)
     if name ~= 'CEventNetworkPlayerEnteredVehicle' then return end
@@ -702,10 +777,13 @@ AddEventHandler('gameEventTriggered', function(name, args)
     local netId = NetworkGetNetworkIdFromEntity(veh)
     if not netId or netId == 0 then return end
 
-    if not Entity(veh).state.wu_pdveh and not syncedNetIds[netId] then
-        syncedNetIds[netId] = true
-        TriggerServerEvent('wu-pdvehicle:server:requestSync', netId)
-    end
+    maybeRequestVehicleSync(veh)
+    -- ワープ直後にガレージがプレートを書き換えるケースに備えて 300ms 後にも変化を確認
+    SetTimeout(300, function()
+        if DoesEntityExist(veh) and not Entity(veh).state.wu_pdveh then
+            maybeRequestVehicleSync(veh)
+        end
+    end)
 
     if Config.SirenControl and Config.SirenControl.PauseOnExit ~= false then
         -- 乗車直後に運転席か判定し、記憶済みの光・音状態があれば即復帰
@@ -726,10 +804,11 @@ AddEventHandler('gameEventTriggered', function(name, args)
     end
 end)
 
--- 低頻度近接スキャナ（デフォルト 1000ms 間隔。描画スレッドのON/OFFと距離カリングを統制）
+-- 低頻度近接スキャナ（デフォルト 1000ms 間隔。描画スレッドのON/OFF・距離カリング・他社ガレージ同期を統制）
 CreateThread(function()
     local interval = math.max(400, tonumber(Config.Performance.ScanIntervalMs) or 1000)
     while true do
+        scanAndSyncNearbyVehicles()
         PdRenderer.RefreshPool()
         Wait(interval)
     end

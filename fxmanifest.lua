@@ -6,7 +6,7 @@ use_experimental_fxv2_oal 'yes'
 name 'wu-pdvehicle'
 author 'wu'
 description 'Lightweight Portable Police & EMS Civilian Vehicle Conversion Mod (Roof Lightbar, 3D Sirens, POLICE/EMS Decals & Garage Persistence)'
-version '1.2.0'
+version '1.2.1'
 
 -- Zero External File Dependencies:
 -- Do NOT add '@qb-core/...', '@ox_lib/...', '@oxmysql/...' here.
@@ -39,6 +39,7 @@ server_scripts {
 }
 
 ui_page 'web/index.html'
+nui_callback_strict_mode 'true'
 
 files {
     'web/index.html',
