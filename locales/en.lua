@@ -11,9 +11,12 @@ Locales['en'] = {
     role_ems    = 'EMS',
 
     -- Siren Tones
-    siren_wail     = 'WAIL',
-    siren_yelp     = 'YELP',
-    siren_priority = 'PRIORITY',
+    siren_wail      = 'WAIL',
+    siren_yelp      = 'YELP',
+    siren_priority  = 'PRIORITY',
+    siren_ems_peepo = 'PEEPO (Standard)',
+    siren_ems_yelp  = 'YELP (Priority)',
+    siren_ems_hilo  = 'HI-LO (Doctor Car)',
 
     -- Paint Presets
     paint_original         = 'Keep Original Paint',

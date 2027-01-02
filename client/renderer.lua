@@ -1013,7 +1013,7 @@ function PdRenderer.RefreshPool()
 
                     if distSq <= maxSirenDistSq and sirenOn then
                         validSirens[veh] = true
-                        PdSiren.Sync(veh, true, tone)
+                        PdSiren.Sync(veh, true, tone, cfg.role)
                     end
                 end
             end

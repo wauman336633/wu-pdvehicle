@@ -11,9 +11,12 @@ Locales['ja'] = {
     role_ems    = '救急 (EMS)',
 
     -- Siren Tones
-    siren_wail     = 'WAIL（標準）',
-    siren_yelp     = 'YELP（高速）',
-    siren_priority = 'PRIORITY（緊急）',
+    siren_wail      = 'WAIL（標準）',
+    siren_yelp      = 'YELP（高速）',
+    siren_priority  = 'PRIORITY（緊急）',
+    siren_ems_peepo = 'ピーポー（標準）',
+    siren_ems_yelp  = 'イェルプ（緊急突破）',
+    siren_ems_hilo  = 'イーヨー（ドクターカー）',
 
     -- Paint Presets
     paint_original         = '元の色を維持',

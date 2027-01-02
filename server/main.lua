@@ -396,8 +396,21 @@ local function applyStateToVehicle(veh, plateHint)
     local st = Entity(veh).state
     local payload = buildStatePayload(record)
     st:set('wu_pdveh', payload, true)
-    if not st.wu_pdveh_live then
+    local live = st.wu_pdveh_live
+    if type(live) ~= 'table' then
         st:set('wu_pdveh_live', { l = false, s = false, t = 1 }, true)
+    else
+        local maxTones = math.max(1, #Config.GetRoleSirens(payload and payload.role))
+        local curTone = math.floor(tonumber(live.t) or 1)
+        if curTone < 1 or curTone > maxTones then
+            st:set('wu_pdveh_live', {
+                l = live.l == true,
+                s = live.s == true,
+                t = 1,
+                mem = live.mem,
+                silent = true,
+            }, true)
+        end
     end
     Bridge.Debug(('Restored PD state on vehicle %d (plate=%s)'):format(veh, plate))
     return true
@@ -661,9 +674,23 @@ end)
 -- ライト / サイレン ライブ状態同期（全クライアント StateBag 配信）
 -- ============================================================================
 
+local liveStateCooldown = {}
+
 RegisterNetEvent('wu-pdvehicle:server:setLiveState', function(netId, action)
     local src = source
-    if type(netId) ~= 'number' or type(action) ~= 'string' then return end
+    if type(netId) ~= 'number' or netId ~= netId or netId == math.huge or netId == -math.huge or type(action) ~= 'string' then return end
+
+    local now = GetGameTimer()
+    local perPlayer = liveStateCooldown[src]
+    if not perPlayer then
+        perPlayer = {}
+        liveStateCooldown[src] = perPlayer
+    end
+    local minInterval = (action == 'driver_exit') and 300 or 100
+    if perPlayer[action] and (now - perPlayer[action]) < minInterval then
+        return
+    end
+    perPlayer[action] = now
 
     local ctrl = Config.SirenControl or {}
     if ctrl.RequireJob ~= false then
@@ -674,11 +701,15 @@ RegisterNetEvent('wu-pdvehicle:server:setLiveState', function(netId, action)
     local ped = GetPlayerPed(src)
     if not ped or ped == 0 then return end
 
-    -- 降車時の一時停止（既に車両から降りているため netId から対象車両を解決）
+    -- 降車時の一時停止（既に車両から降りているため netId から対象車両を解決・距離≤8m＆Bucket検証）
     if action == 'driver_exit' then
         if ctrl.PauseOnExit == false then return end
         local veh = NetworkGetEntityFromNetworkId(netId)
         if not veh or veh == 0 or not DoesEntityExist(veh) or GetEntityType(veh) ~= 2 then return end
+        if GetPlayerRoutingBucket(src) ~= GetEntityRoutingBucket(veh) then return end
+        local pCoords = GetEntityCoords(ped)
+        local vCoords = GetEntityCoords(veh)
+        if #(pCoords - vCoords) > 8.0 then return end
         -- 誰か別のドライバーがすでに運転席にいる場合は止めない
         local currentDriver = GetPedInVehicleSeat(veh, -1)
         if currentDriver ~= 0 and currentDriver ~= ped then return end
@@ -708,11 +739,18 @@ RegisterNetEvent('wu-pdvehicle:server:setLiveState', function(netId, action)
         if not applyStateToVehicle(veh) then return end
     end
 
+    local pdState = st.wu_pdveh
+    local roleId = (type(pdState) == 'table' and pdState.role) or Config.GetDefaultRoleId()
+    local roleSirens = Config.GetRoleSirens(roleId)
+    local maxTones = math.max(1, #roleSirens)
+
     local live = st.wu_pdveh_live
     local lights = (type(live) == 'table' and live.l == true) or false
     local siren  = (type(live) == 'table' and live.s == true) or false
-    local tone   = (type(live) == 'table' and tonumber(live.t)) or 1
-    local maxTones = math.max(1, #Config.Sirens)
+    local tone   = (type(live) == 'table' and math.floor(tonumber(live.t) or 1)) or 1
+    if tone < 1 or tone > maxTones then
+        tone = 1
+    end
 
     -- 再乗車時の自動復帰
     if action == 'driver_enter' then
@@ -814,6 +852,8 @@ AddEventHandler('entityCreated', function(entity)
     if not storageReady or not next(pdCache) then return end
     if not entity or entity == 0 or not DoesEntityExist(entity) then return end
     if GetEntityType(entity) ~= 2 then return end
+    local popType = GetEntityPopulationType(entity)
+    if popType >= 1 and popType <= 5 then return end
 
     -- 他社ガレージの遅延プレート適用・レプリケーション遅延まで段階的に照合（成功次第即終了）
     scheduleVehicleSync(entity, { 150, 600, 1500, 3000 })
@@ -837,4 +877,5 @@ end)
 
 AddEventHandler('playerDropped', function()
     playerCooldown[source] = nil
+    liveStateCooldown[source] = nil
 end)

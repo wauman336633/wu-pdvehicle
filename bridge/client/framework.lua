@@ -5,6 +5,18 @@ local fwObject = nil
 local playerLoadedCallbacks = {}
 local jobUpdateCallbacks = {}
 
+-- クロスリソース Export（exports.qbx_core:GetPlayerData / GetGroups）の毎フレーム連打による
+-- メインスレッド詰まり（FPS低下）を防ぐイベント駆動＋短時間TTLキャッシュ
+local cachedPlayerData = nil
+local cachedPlayerDataAt = -1
+local PLAYER_DATA_CACHE_TTL_MS = 500
+
+---クライアント側 PlayerData キャッシュを即時無効化する
+function Bridge.Framework.InvalidateCache()
+    cachedPlayerData = nil
+    cachedPlayerDataAt = -1
+end
+
 ---フレームワークオブジェクトを遅延取得する
 local function getFrameworkObject()
     if fwObject then return fwObject end
@@ -75,6 +87,7 @@ local function normalizeQBPlayerData(pd)
         job = {
             name = job.name or 'unemployed',
             label = job.label or 'Unemployed',
+            type = job.type or '',
             grade = gradeLevel,
             onduty = (job.onduty == true or job.onduty == 1),
             isboss = jobIsBoss,
@@ -164,9 +177,18 @@ local function getStandalonePlayerData()
 end
 
 ---クライアント側のプレイヤーデータを正規化形式で取得する
+---高頻度ループや ox_target の canInteract から呼ばれても負荷が跳ねないよう、
+---イベント駆動無効化＋短時間キャッシュ（500ms）を行う。
+---@param forceRefresh? boolean true の場合はキャッシュを無視して最新を取得
 ---@return table playerData `{ identifier, name, job, gang, jobs, money }`
-function Bridge.Framework.GetPlayerData()
+function Bridge.Framework.GetPlayerData(forceRefresh)
+    local now = GetGameTimer()
+    if not forceRefresh and cachedPlayerData and (now - cachedPlayerDataAt) < PLAYER_DATA_CACHE_TTL_MS then
+        return cachedPlayerData
+    end
+
     local fw = Bridge.FrameworkName or 'standalone'
+    local result = nil
 
     if fw == 'qbx' and Bridge.ResourceState('qbx_core') then
         local ok, pd = pcall(function()
@@ -191,25 +213,30 @@ function Bridge.Framework.GetPlayerData()
                         end
                     end
                 end
-                return normalized
+                result = normalized
             end
-            return getStandalonePlayerData()
         end
     elseif fw == 'qb' then
         local core = getFrameworkObject()
         if core and core.Functions and core.Functions.GetPlayerData then
             local pd = core.Functions.GetPlayerData()
-            return normalizeQBPlayerData(pd) or getStandalonePlayerData()
+            result = normalizeQBPlayerData(pd)
         end
     elseif fw == 'esx' then
         local esx = getFrameworkObject()
         if esx and esx.GetPlayerData then
             local pd = esx.GetPlayerData()
-            return normalizeESXPlayerData(pd) or getStandalonePlayerData()
+            result = normalizeESXPlayerData(pd)
         end
     end
 
-    return getStandalonePlayerData()
+    if not result then
+        result = getStandalonePlayerData()
+    end
+
+    cachedPlayerData = result
+    cachedPlayerDataAt = now
+    return result
 end
 
 ---クライアント側プレイヤーが所持する全ジョブ（メイン＋兼務マルチジョブ）を取得する
@@ -274,41 +301,70 @@ function Bridge.Framework.OnJobUpdate(cb)
 end
 
 local function notifyPlayerLoaded()
-    local data = Bridge.Framework.GetPlayerData()
+    Bridge.Framework.InvalidateCache()
+    local data = Bridge.Framework.GetPlayerData(true)
     for i = 1, #playerLoadedCallbacks do
         pcall(playerLoadedCallbacks[i], data)
     end
 end
 
 local function notifyJobUpdate()
-    local data = Bridge.Framework.GetPlayerData()
+    Bridge.Framework.InvalidateCache()
+    local data = Bridge.Framework.GetPlayerData(true)
     local job = data and data.job
     for i = 1, #jobUpdateCallbacks do
         pcall(jobUpdateCallbacks[i], job)
     end
 end
 
--- 各フレームワークのイベントリスナー統合
+-- 各フレームワークのイベントリスナー統合（状態変更時は即座にキャッシュ無効化）
+RegisterNetEvent('QBCore:Player:SetPlayerData', function()
+    Bridge.Framework.InvalidateCache()
+end)
+
 RegisterNetEvent('QBCore:Client:OnPlayerLoaded', function()
     notifyPlayerLoaded()
+end)
+
+RegisterNetEvent('QBCore:Client:OnPlayerUnload', function()
+    Bridge.Framework.InvalidateCache()
 end)
 
 RegisterNetEvent('QBCore:Client:OnJobUpdate', function()
     notifyJobUpdate()
 end)
 
+RegisterNetEvent('QBCore:Client:OnGangUpdate', function()
+    Bridge.Framework.InvalidateCache()
+end)
+
+RegisterNetEvent('QBCore:Client:SetDuty', function()
+    Bridge.Framework.InvalidateCache()
+end)
+
+RegisterNetEvent('qbx_core:client:onGroupUpdate', function()
+    Bridge.Framework.InvalidateCache()
+end)
+
 RegisterNetEvent('esx:playerLoaded', function()
+    Bridge.Framework.InvalidateCache()
     Wait(500)
     notifyPlayerLoaded()
 end)
 
 RegisterNetEvent('esx:setJob', function()
+    Bridge.Framework.InvalidateCache()
     Wait(100)
     notifyJobUpdate()
 end)
 
+RegisterNetEvent('esx:setAccountMoney', function()
+    Bridge.Framework.InvalidateCache()
+end)
+
 -- Standalone またはリソース再起動時に既にスポーン済みの場合のハンドリング
 AddEventHandler('playerSpawned', function()
+    Bridge.Framework.InvalidateCache()
     if Bridge.FrameworkName == 'standalone' then
         notifyPlayerLoaded()
     end

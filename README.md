@@ -16,9 +16,10 @@
    - サーバー側インメモリキャッシュにより、通常出庫・確認時の DB クエリは 0 回。
    - デフォルトの屋根上パトランプはエンティティ生成ゼロの薄型 3D LED バー描画（任意でカスタム `.ydr` プロップへ切替可能）。
    - 背面カリング・距離カリング・画面外カリング・`GetEntityMatrix` 1回/台キャッシュで高 FPS を維持。
-3. **屋根上パトランプ & 同期 3D サイレン**
+3. **屋根上パトランプ & ロール別 3D サイレン（カスタム音声差し替え対応）**
    - `Q`：1キーサイクル切替（**両方 ON → 光 ON / 音 OFF → 両方 OFF**）
-   - `R`：サイレントーン切替（Wail / Yelp / Priority）
+   - `R`：サイレントーン切替（警察は Wail / Yelp / Priority、EMS は日本救急車ピーポー音など**ロールごとに独立定義**）
+   - **ハイブリッド 3D 音声エンジン**：GTA V ネイティブ音声（バニラ / カスタム `.awc` バンク）と、内蔵 Web Audio 3D 空間オーディオ（`assets/sounds/` 配下の `.ogg` / `.wav` / `.mp3` ファイル）の両方に対応。外部オーディオ Mod 不要で、ファイルを上書きするだけで好きなサイレン音へ差し替えられます。
    - `RegisterKeyMapping` 採用のため、プレイヤーごとに GTA V 設定から自由にキー変更可能。
    - 降車時の一時停止＆再乗車時の自動復帰（`PauseOnExit`）に対応。
 4. **3D「POLICE / EMS」デカール（透過 PNG 差し替え対応）**
@@ -96,6 +97,7 @@ Config.Keybinds = {
 
 ### カスタマイズヒント
 
+- **サイレン音の差し替え**: `assets/sounds/ems_peepo.wav` 等を好みの `.ogg` / `.wav` / `.mp3` に上書きするか、`config/shared.lua` の `Config.Roles[].sirens` で `type = 'audio'`（ファイル指定）または `type = 'native'`（GTA 音声 / `.awc` バンク指定）をロール別に設定できます。詳細は [`assets/sounds/README.md`](./assets/sounds/README.md) を参照してください。
 - **デカール文字の変更**: `assets/police_white.png` / `assets/police_black.png`（透過 PNG、推奨 512×128）を差し替えるだけで「LSPD」「SHERIFF」などへ変更できます。
 - **カスタム `.ydr` パトランプの利用**: `config/shared.lua` の `Config.Lightbar.Mode = 'prop'` と `Config.Lightbar.PropModel = 'モデル名'` を設定してください。
 - **Discord ログ / 独自判定の追加**: `config/server.lua` の `ServerConfig.WebhookUrl` や、`config/hooks.lua` の `Hooks.CanOpenPanel` / `Hooks.CanModifyVehicle` を利用できます。

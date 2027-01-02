@@ -684,8 +684,12 @@ AddStateBagChangeHandler('wu_pdveh_live', nil, function(bagName, _, value)
                 startExitWatcher(veh)
             end
             if not value.silent then
-                local toneSpec = Config.Sirens[tonumber(value.t) or 1]
-                local toneLabel = toneSpec and L(toneSpec.labelKey) or 'WAIL'
+                local pdCfg = Entity(veh).state.wu_pdveh
+                local roleId = (type(pdCfg) == 'table' and pdCfg.role) or Config.GetDefaultRoleId()
+                local toneSpec = Config.GetSirenSpec(roleId, value.t)
+                local toneLabel = (toneSpec and toneSpec.labelKey and L(toneSpec.labelKey))
+                    or (toneSpec and toneSpec.label)
+                    or 'SIREN'
                 if value.l and value.s then
                     Bridge.UI.Notify(L('notify_emergency_both', { tone = toneLabel }), 'inform', 1600)
                 elseif value.l then

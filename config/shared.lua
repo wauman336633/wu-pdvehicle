@@ -65,6 +65,14 @@ Config.Roles = {
             left  = { off = { 115, 28, 34 },  on = { 255, 52, 64 },   light = { 255, 24, 34 },  glow = { 255, 32, 42 },  core = { 255, 225, 225 } },
             right = { off = { 26, 58, 120 },  on = { 52, 158, 255 },  light = { 24, 118, 255 }, glow = { 28, 125, 255 }, core = { 215, 240, 255 } },
         },
+        -- 警察（PD）専用サイレン音定義
+        -- type = 'native' : GTA V バニラ音声 / カスタム .awc サーバーサイレンパック（任意で audioBank 指定可）
+        -- type = 'audio'  : assets/sounds/ 内の .ogg / .wav / .mp3 ファイルを 3D 空間オーディオ再生（ファイル差し替え対応）
+        sirens = {
+            { id = 1, labelKey = 'siren_wail',     type = 'native', audioName = 'VEHICLES_HORNS_SIREN_1',        audioRef = 0 },
+            { id = 2, labelKey = 'siren_yelp',     type = 'native', audioName = 'VEHICLES_HORNS_SIREN_2',        audioRef = 0 },
+            { id = 3, labelKey = 'siren_priority', type = 'native', audioName = 'VEHICLES_HORNS_POLICE_WARNING', audioRef = 0 },
+        },
     },
     {
         id                = 'ems',
@@ -85,6 +93,38 @@ Config.Roles = {
         lightbar = {
             left  = { off = { 115, 28, 34 },  on = { 255, 52, 64 },   light = { 255, 24, 34 },  glow = { 255, 32, 42 },  core = { 255, 225, 225 } },
             right = { off = { 115, 28, 34 },  on = { 255, 52, 64 },   light = { 255, 24, 34 },  glow = { 255, 32, 42 },  core = { 255, 225, 225 } },
+        },
+        -- 救急（EMS）専用サイレン音定義（デフォルト: 日本救急車ピーポー仮音源）
+        -- 音を差し替える場合は assets/sounds/ のファイルを上書きするか、file に別の .ogg / .wav / .mp3 を指定してください
+        -- GTA ネイティブ音声（または .awc パック）を使う場合は type = 'native', audioName = 'VEHICLES_HORNS_AMBULANCE_WARNING' のように指定可能です
+        sirens = {
+            {
+                id          = 1,
+                labelKey    = 'siren_ems_peepo',
+                type        = 'audio',
+                file        = 'assets/sounds/ems_peepo.wav',
+                volume      = 0.85,
+                maxDistance = 110.0,
+                loop        = true,
+            },
+            {
+                id          = 2,
+                labelKey    = 'siren_ems_yelp',
+                type        = 'audio',
+                file        = 'assets/sounds/ems_yelp.wav',
+                volume      = 0.85,
+                maxDistance = 110.0,
+                loop        = true,
+            },
+            {
+                id          = 3,
+                labelKey    = 'siren_ems_hilo',
+                type        = 'audio',
+                file        = 'assets/sounds/ems_hilo.wav',
+                volume      = 0.85,
+                maxDistance = 110.0,
+                loop        = true,
+            },
         },
     },
 }
@@ -132,11 +172,26 @@ Config.SirenControl = {
     PauseOnExit   = true,  -- true: 運転席から降りると光・音を自動停止し、再乗車で直前の状態へ復帰
 }
 
--- 3D サイレン音声トーン定義（バニラGTA V音声 / カスタム.awcパックにも差し替え可能）
+-- 3D サイレン音声トーンの共通フォールバック定義
+-- 各ロール固有の音は上の Config.Roles[].sirens で個別に上書きされます
 Config.Sirens = {
-    { id = 1, labelKey = 'siren_wail',     audioName = 'VEHICLES_HORNS_SIREN_1',        audioRef = 0 },
-    { id = 2, labelKey = 'siren_yelp',     audioName = 'VEHICLES_HORNS_SIREN_2',        audioRef = 0 },
-    { id = 3, labelKey = 'siren_priority', audioName = 'VEHICLES_HORNS_POLICE_WARNING', audioRef = 0 },
+    { id = 1, labelKey = 'siren_wail',     type = 'native', audioName = 'VEHICLES_HORNS_SIREN_1',        audioRef = 0 },
+    { id = 2, labelKey = 'siren_yelp',     type = 'native', audioName = 'VEHICLES_HORNS_SIREN_2',        audioRef = 0 },
+    { id = 3, labelKey = 'siren_priority', type = 'native', audioName = 'VEHICLES_HORNS_POLICE_WARNING', audioRef = 0 },
+}
+
+-- カスタム音声ファイル（type = 'audio'）用の内蔵 3D 空間オーディオ設定
+-- 再生中の車両が 0 台のときは更新ループが完全停止（0.00ms）します
+Config.SirenAudio = {
+    MasterVolume      = 0.70,  -- 全体音量倍率 (0.0 - 1.0)
+    UpdateIntervalMs  = 60,    -- 距離減衰・左右定位の更新間隔 (ms)
+    RefDistance       = 10.0,  -- この距離(m)以内は最大音量（減衰開始距離）
+    RolloffFactor     = 1.6,   -- 距離減衰の傾き（大きいほど遠方で早く小さくなる）
+    SameVehicleMult   = 0.45,  -- サイレン発信元の自車に乗車中の音量倍率（耳疲れ軽減）
+    InsideVehicleMult = 0.60,  -- 別車両の車内にいるときの音量倍率
+    LowpassMaxHz      = 16000, -- 至近距離・車外時のローパス上限周波数 (Hz)
+    LowpassMinHz      = 2400,  -- 遠距離時のローパス下限周波数 (Hz)
+    LowpassInsideHz   = 4200,  -- 車内乗車時のローパス上限周波数 (Hz)
 }
 
 -- ============================================================================
@@ -336,4 +391,32 @@ function Config.GetRoleConfig(roleId)
         end
     end
     return Config.Roles[1]
+end
+
+---指定ロールのサイレントーン一覧を取得（ロール未定義時は Config.Sirens へフォールバック）
+---@param roleId? string
+---@return table[]
+function Config.GetRoleSirens(roleId)
+    local roleDef = Config.GetRoleConfig(roleId)
+    if roleDef and type(roleDef.sirens) == 'table' and #roleDef.sirens > 0 then
+        return roleDef.sirens
+    end
+    return (type(Config.Sirens) == 'table' and Config.Sirens) or {}
+end
+
+---指定ロール＆トーン番号のサイレン仕様を取得（範囲外は 1 に正規化）
+---@param roleId? string
+---@param toneIdx? number
+---@return table|nil spec, number normalizedTone, number totalCount
+function Config.GetSirenSpec(roleId, toneIdx)
+    local sirens = Config.GetRoleSirens(roleId)
+    local count = #sirens
+    if count == 0 then
+        return nil, 1, 0
+    end
+    local idx = math.floor(tonumber(toneIdx) or 1)
+    if idx < 1 or idx > count then
+        idx = 1
+    end
+    return sirens[idx], idx, count
 end
